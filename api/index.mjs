@@ -1,3 +1,4 @@
+import {triggerAuthorized,receiveBriefing} from '../lib/news-trigger.mjs';
 import {createSsoClient,nodeRequest,nodeResponse,suppressSso} from '../shared/sso/client.mjs';
 import {rolesHealthResult} from '../lib/roles-health.mjs';
 import {accessSnapshot,identityContext,canViewWorkflow,canExecute,canReadRun,canManageProject,ecosystemView,projectRoleViews,projectResource} from '../lib/access.mjs';
@@ -25,7 +26,14 @@ export function createHandler({connect=()=>neon(process.env.DATABASE_URL),connec
  async establish(identity,authTime){const sql=connect(),key=randomBytes(32).toString('hex'),expires=Math.min(Date.now()+28800000,authTime+604800000),age=Math.max(0,Math.floor((expires-Date.now())/1000));if(identity.includes('@')){const {policy,context}=await accessSnapshot(sql,identity,{authoritySql:connectAuthority()||sql});if(!(context.subjects.length>1||String(process.env.WORKFLOW_SIGNIN_ALLOWLIST||'').split(',').map(x=>x.trim().toLowerCase()).includes(identity)||(policy?.grants||[]).some(g=>g.principal===identity&&Date.parse(g.expiresAt)>Date.now())))throw Error('Workflow access required');}await sql`INSERT INTO workflow_sessions(hash,identity,expires_at) VALUES(${hash(key)},${identity},to_timestamp(${expires/1000}))`;return {key,cookies:[`__Host-workflow=${key}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${age}`]};}
  }});return nodeResponse(await client(await nodeRequest(req,appOrigin)),res);
  }
- if(route==='health'&&req.method==='GET')return send(200,{ok:true,site:'workflow.bittrees.org',authority:'https://roles.bittrees.org',storage:Boolean(process.env.DATABASE_URL)});
+ if(route==='triggers/news-briefing'){
+ if(req.method!=='POST')return send(405,{error:'Method not allowed.'});
+ if(!triggerAuthorized(req.headers.authorization,process.env.NEWS_BRIEFING_TRIGGER_SECRET))return send(401,{error:'Unauthorized.'});
+ if(Buffer.byteLength(typeof req.body==='string'?req.body:JSON.stringify(req.body||{}))>24000)return send(413,{error:'Request too large.'});
+ const payload=typeof req.body==='string'?JSON.parse(req.body):req.body;
+ return send(200,await receiveBriefing(connect(),payload));
+ }
+ if(route==='health' &&req.method==='GET')return send(200,{ok:true,site:'workflow.bittrees.org',authority:'https://roles.bittrees.org',storage:Boolean(process.env.DATABASE_URL)});
  if(!['GET','POST'].includes(req.method))return send(405,{error:'Method not allowed.'});
  if(req.method==='POST'&&req.headers.origin!==origin())throw fail('Request origin rejected.',403);
  let b=req.body||{};if(Buffer.byteLength(typeof b==='string'?b:JSON.stringify(b))>32000)throw fail('Request too large.',413);

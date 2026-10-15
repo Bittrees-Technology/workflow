@@ -1,0 +1,7 @@
+[Unit]
+Description=Check completed News briefings for review proposals
+[Timer]
+OnCalendar=*-*-* *:03/10:17
+Persistent=true
+[Install]
+WantedBy=timers.target
