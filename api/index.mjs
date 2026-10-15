@@ -16,6 +16,7 @@ export function createHandler({connect=()=>neon(process.env.DATABASE_URL),fetche
  const send=(status,body)=>res.status(status).json(body);
  try{
  const route=new URL(req.url,origin()).pathname.replace(/^\/api\/?/,'');
+ if(route==='shared-roles-health'&&req.method==='GET')return send(200,{protocol:'bittrees-roles-ecosystem-v1',project:'workflow',configured:!!process.env.ROLES_ECOSYSTEM_REQUEST_PRIVATE_KEY&&!!process.env.ROLES_ECOSYSTEM_DECISION_PUBLIC_KEY});
  if(route==='health'&&req.method==='GET')return send(200,{ok:true,site:'workflow.bittrees.org',authority:'https://roles.bittrees.org',storage:Boolean(process.env.DATABASE_URL)});
  if(!['GET','POST'].includes(req.method))return send(405,{error:'Method not allowed.'});
  if(req.method==='POST'&&req.headers.origin!==origin())throw fail('Request origin rejected.',403);
