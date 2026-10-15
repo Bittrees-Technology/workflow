@@ -9,7 +9,7 @@ function save(name,data){const u=URL.createObjectURL(new Blob([JSON.stringify(da
 const Badge=({kind,children})=><span className={'badge '+(kind||'')}>{children}</span>;
 function App(){
  const [items,setItems]=useState([]),[me,setMe]=useState(null),[runs,setRuns]=useState([]),[projectRoles,setProjectRoles]=useState([]),[loaded,setLoaded]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState(''),[busy,setBusy]=useState(false),[section,setSection]=useState('workflows'),[type,setType]=useState('all'),[role,setRole]=useState(new URLSearchParams(location.search).get('role')||''),[site,setSite]=useState(new URLSearchParams(location.search).get('site')||''),[query,setQuery]=useState(''),[status,setStatus]=useState('all'),[sort,setSort]=useState('name'),[selected,setSelected]=useState(null),[modal,setModal]=useState(null),[remove,setRemove]=useState(null);
-useSharedSignIn(me?.identity);
+useSharedSignIn(me?.identity || null);
  const operationIds=useRef({}),walletChanged=useRef(false);
  const clearPrivate=()=>{setItems([]);setRuns([]);setProjectRoles([]);setSelected(null);};
  const load=async()=>{try{const m=await api('me');setMe(m);if(!m.identity){clearPrivate();setLoaded(true);return {m};}const c=await api('catalogue');setItems(c.workflows);setProjectRoles(c.projectRoles||[]);if(m.canReadRuns)setRuns((await api('runs')).runs);else setRuns([]);setLoaded(true);return {c,m};}catch(e){clearPrivate();setMe(current=>current?{identity:current.identity,permissions:[],managedProjects:[],admin:false}:null);setLoaded(true);throw e;}};
