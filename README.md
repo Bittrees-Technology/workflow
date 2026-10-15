@@ -56,6 +56,10 @@ Restore Workflow-owned tables and Roles separately, then recreate the scoped for
 
 ## News briefing workflows
 
-The News briefing creation listing covers source metadata, generation, validation and IPFS revision storage. News remains the executor. Three hub-managed human workflows support key-point investigation, context expansion and limitations review with ordered evidence notes, existing Roles enforcement and source permissions. They do not automatically ingest briefing text or dispatch downstream actions.
+The News briefing creation listing covers source metadata, generation, validation and IPFS revision storage. News remains the executor. Three hub-managed human workflows support key-point investigation, context expansion and limitations review with ordered evidence notes, existing Roles enforcement and source permissions. The Acer connector imports completed public briefing revisions as paused review proposals. It does not dispatch downstream actions.
 
 Register these four additive definitions using `node --env-file=<server-environment> scripts/register-news-workflows.mjs`. Registration preserves existing definitions and does not start runs or modify grants. Existing exact-ID viewers need an independently authorized grant for the new IDs; project-scoped visibility continues through the existing access rules.
+
+The Acer `bittrees-news-proposals.timer` checks the existing archive every ten minutes, in batches of five, with a durable timestamp/CID cursor. It begins at the latest completed briefing rather than replaying all history. A failed submission retains its cursor; replay is deduplicated by CID and follow-up type. Paused or removed definitions suppress new proposals. No publisher fetches or model calls are added.
+
+The server-only `NEWS_BRIEFING_TRIGGER_SECRET` permits only the fixed review-proposal intake endpoint. Acer holds this token and a News read-only connection, not the Workflow database credential. Generated fields are treated as untrusted text, never arbitrary destination URLs or execution instructions. Key points and limitations create separate review proposals; a context proposal requires a distinct context field. Existing Roles permissions govern proposal visibility and acceptance. Accept for review starts human review steps only; it grants no external-action permission.

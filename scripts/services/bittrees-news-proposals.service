@@ -1,0 +1,8 @@
+[Unit]
+Description=Create review-only proposals from completed public News briefings
+[Service]
+Type=oneshot
+UMask=0077
+ExecStart=/usr/bin/flock -n /srv/storage/bittrees-news-proposals/run.lock /srv/storage/bittrees-recovery/runtime/node /srv/storage/bittrees-news-proposals/news-proposals.mjs
+TimeoutStartSec=180
+NoNewPrivileges=true
