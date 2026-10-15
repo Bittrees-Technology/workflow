@@ -8,7 +8,7 @@ CREATE INDEX IF NOT EXISTS roles_partnership_proposal_configuration ON roles_par
 -- The approved root policy stays immutable. This projection adds only council-
 -- approved workflow grants. Locks serialize consumer writes with revocation.
 CREATE OR REPLACE FUNCTION roles_workflow_policy() RETURNS TABLE(digest text,document jsonb) LANGUAGE plpgsql VOLATILE AS $$
-DECLARE root_policy jsonb; root_digest text; council_configuration jsonb; ledger jsonb; members jsonb; generated jsonb;
+DECLARE root_policy jsonb; root_digest text; council_configuration jsonb; ledger jsonb; members jsonb; generated jsonb; tier_generated jsonb;
 BEGIN
  SELECT p.document,h.digest INTO root_policy,root_digest FROM roles_authority_head h JOIN roles_authority_policies p ON p.digest=h.digest WHERE h.singleton=true FOR SHARE OF h;
  IF root_policy IS NULL THEN RETURN; END IF;
@@ -25,5 +25,16 @@ BEGIN
  FROM jsonb_array_elements(members) m JOIN LATERAL jsonb_array_elements(root_policy->'roles') r ON r->>'id'=m->>'role'
  WHERE m->>'status'='active' AND m->>'principal' ~ '^0x[a-f0-9]{40}$' AND (m->>'expiresAt' IS NULL OR (m->>'expiresAt')::timestamptz>now()) AND (m->>'role'<>'bittrees.partner' OR EXISTS(SELECT 1 FROM roles_bgov_balances b WHERE b.principal=m->>'principal' AND b.balance>=420 AND b.valid_until>now())) AND r->>'scope'='workflow' AND r->>'authentication'='verified-identity' AND NOT EXISTS(SELECT 1 FROM jsonb_array_elements(root_policy->'suspensions') s WHERE s->>'principal'=m->>'principal' AND s->>'scope' IN ('partnership','workflow'))
  AND ((m->>'role'='bittrees.partner' AND r->'actions' @> '["workflow.ecosystem.read","workflow.roles.read"]'::jsonb AND r->'actions' <@ '["workflow.ecosystem.read","workflow.roles.read"]'::jsonb) OR (m->>'role'='workflow.project.'||(m->>'project')||'.administrator' AND council_configuration->'projects' ? (m->>'project') AND r->'actions' @> '["workflow.project.read","workflow.project.manage","workflow.roles.read"]'::jsonb AND r->'actions' <@ '["workflow.project.read","workflow.project.manage","workflow.roles.read"]'::jsonb));
- RETURN QUERY SELECT root_digest,jsonb_set(root_policy,'{grants}',COALESCE(root_policy->'grants','[]'::jsonb)||generated);
+ -- Lower tiers can view only existing controller-approved role workflows.
+ -- This optional bridge never grants execution, project administration or history.
+ SELECT COALESCE(jsonb_agg(jsonb_build_object('id','council.viewer.'||md5((m->>'principal')||':'||(r->>'id')),'principal',m->>'principal','role','workflow.tier.'||substring(m->>'role' from 10)||'.viewer','resources',jsonb_build_array('project:'||split_part(r->>'id','.',3)||':role:'||CASE WHEN r->>'id' LIKE '%.junior-partner' THEN 'junior%20partner' ELSE 'associate' END),'expiresAt',LEAST((root_policy->>'expiresAt')::timestamptz,COALESCE((m->>'expiresAt')::timestamptz,(root_policy->>'expiresAt')::timestamptz),b.valid_until))),'[]'::jsonb) INTO tier_generated
+ FROM jsonb_array_elements(members) m JOIN roles_bgov_balances b ON b.principal=m->>'principal'
+ CROSS JOIN LATERAL jsonb_array_elements(root_policy->'roles') r
+ WHERE m->>'status'='active' AND m->>'role' IN ('bittrees.junior-partner','bittrees.associate') AND m->>'principal' ~ '^0x[a-f0-9]{40}$'
+ AND (m->>'expiresAt' IS NULL OR (m->>'expiresAt')::timestamptz>now()) AND b.valid_until>now() AND b.balance>=CASE m->>'role' WHEN 'bittrees.junior-partner' THEN 210 ELSE 69 END
+ AND r->>'id' ~ '^workflow\.role\.[a-z0-9-]+\.(associate|junior-partner)$' AND (m->>'role'='bittrees.junior-partner' OR r->>'id' LIKE '%.associate')
+ AND r->>'scope'='workflow' AND r->>'authentication'='verified-identity' AND r->'actions'='["workflow.role.read"]'::jsonb
+ AND EXISTS(SELECT 1 FROM jsonb_array_elements(root_policy->'roles') bridge WHERE bridge->>'id'='workflow.tier.'||substring(m->>'role' from 10)||'.viewer' AND bridge->>'scope'='workflow' AND bridge->>'authentication'='verified-identity' AND bridge->'actions'='["workflow.role.read"]'::jsonb)
+ AND NOT EXISTS(SELECT 1 FROM jsonb_array_elements(root_policy->'suspensions') x WHERE x->>'principal'=m->>'principal' AND x->>'scope' IN ('partnership','workflow'));
+ RETURN QUERY SELECT root_digest,jsonb_set(root_policy,'{grants}',COALESCE(root_policy->'grants','[]'::jsonb)||generated||tier_generated);
 END $$;
