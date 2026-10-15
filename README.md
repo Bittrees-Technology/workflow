@@ -1,32 +1,43 @@
 # Bittrees Workflows
 
-Workflow registry at https://workflow.bittrees.org. React/Vite frontend, Vercel Node API, durable Neon tables isolated under `workflow_`. Uses the existing Bittrees hosting and wallet identity stack so it can participate in the central Roles policy.
+Private workflow hub at https://workflow.bittrees.org. Ethereum SIWE and email-code sign-in, React/Vite frontend, Vercel Node API, and durable Neon `workflow_` records. Roles owns all workflow authority.
 
-## What works
+## Visibility
 
-- Public source-reviewed registry, role/type/site/status filters, sorting and export.
-- Ordered process steps with responsible roles and human/automated labels.
-- Wallet SIWE sign-in: host-bound, single-use five-minute challenge, eight-hour host-isolated secure sessions.
-- Add, remove, pause and resume registry workflows. Removal cancels open hub runs and retains history.
-- Durable hub-managed human runs with ordered completion, evidence, pause/resume/cancel and revision checks.
-- A real automated Roles health check with stored success/failure receipt.
-- Current central Roles policy enforcement on every operation; mutation statements lock and recheck the policy, grant validity and current record revision atomically.
-- Roles top-level view and index directory integration in their companion changes.
+No workflow definitions, counts, roles, steps or history are returned anonymously. The browser bundle contains UI code, not seeded workflow data. Catalogue, filters, counts, website lists and exports use only server-authorized records. The parallel Roles view applies the identical shared access contract and never returns grant principals.
+
+- Workflow administrator: current `workflow.manage` grant on `registry`; can view/manage across projects.
+- Bittrees partner: `workflow.ecosystem.read` on `ecosystem`; can view workflows and project role definitions across the ecosystem. This does not grant execution, mutations, private run evidence, source messaging or treasury access.
+- Project administrator: `workflow.project.read`, `workflow.project.manage`, and `workflow.roles.read` on `project:<site>`; sees/administers workflows and role definitions only for that project.
+- Role member: `workflow.role.read` on an exact project-role resource, such as `project:crm:role:researcher`; sees definitions containing that responsible role in that project. Repeated role labels in other projects do not match.
+- Exact workflow permissions: `workflow.read` / `workflow.execute` on a workflow ID are supported. Private run evidence additionally needs `workflow.history.read` on that ID/project or the legacy explicit `workflow.read` on `registry`; administrators retain their corresponding scope.
+
+Roles policy validity, scope enrollment, grant expiry and suspensions are rechecked on every request. A workflow-scope suspension of any verified linked identity blocks alias-based access. Writes lock and recheck the current authority head, verified identity links, grant validity and the current record revision in one statement. Project boundaries apply to creation, pause/remove, execution and run updates.
+
+## Identity
+
+Wallet challenges are Ethereum/domain/URI-bound, expire after five minutes and are single use. Email sign-in uses an eight-digit code, ten-minute expiry, five attempts, single consumption and a browser-bound challenge cookie. Unknown email requests return the same generic response without delivery. Only identities registered through Roles, a current direct grant, or `WORKFLOW_SIGNIN_ALLOWLIST` are eligible for email delivery; eligibility grants no workflow visibility.
+
+Sessions use Secure, HttpOnly, SameSite=Lax host-only cookies and expire after eight hours. Identity-dependent APIs are no-store. The UI rechecks access on focus and every 30 seconds while visible, discards private data after access errors, and signs out a wallet session when the wallet account changes.
+
+Verified email/wallet/profile links come only from `roles_identity_links`; no link is inferred or created by this hub. A `verified-identity` role can follow those links. A wallet-required role still requires that exact wallet sign-in; linking an email does not weaken it.
 
 ## Authority activation
 
-No administrator bypass or bootstrap grant exists. `raging.eth` resolved on 15 October 2026 to `0xE5350D96FC3161BF5c385843ec5ee24E8B465B2f`. The grant is wallet-bound; ENS transfer does not transfer authority. Its activation requires a controller-approved policy.
+No role grants are activated by deployment. `raging.eth` resolved on 15 October 2026 to `0xE5350D96FC3161BF5c385843ec5ee24E8B465B2f`; its requested administrator grant remains pending controller Safe approval. It is wallet-bound and does not transfer with a later ENS transfer.
 
-Connect that wallet and select **Workflow authority → Prepare admin proposal**. The generated document preserves other policy entries and adds the exact `workflow` scope, `workflow.administrator` role and `workflow-raging-admin` grant. Review `policy` in the downloaded envelope and use TLD **Controller policies** to prepare the shared policy, obtain the Safe threshold approval, execute and activate it. The current head revision/digest is bound; regenerate if another policy activates first. A no-policy installation gets only this requested workflow scope; other product scopes require their own reviewed policies. Existing expired grants are not revived.
+Connect that wallet and choose **Workflow authority → Prepare admin proposal**, or regenerate the saved proposal with `node --env-file=.env.local scripts/prepare-policy.mjs`. Review its `policy` document through TLD **Controller policies**, obtain the controller Safe threshold approval, execute and activate it. Existing policy entries are preserved; expired grants are not revived. Regenerate if the authority head changes.
 
-The authority is the shared `roles_authority_head` / `roles_authority_policies` storage owned by Roles and activated through TLD. The hub never writes those tables. Role labels on workflows are discovery metadata, not grants. An administrator needs `workflow.manage` on `registry`; operators need `workflow.execute` on the exact workflow ID and `workflow.read` on `registry` to view run history. All must be in an active `roles-authoritative` workflow scope.
+The proposal also defines Bittrees partner, per-project administrator and per-project role-viewer permission templates, without assigning those roles to anyone. Assignments require explicit grants in the controller-approved Roles policy. A project-role template ID is `workflow.role.<site>.<role-slug>`; its resource is `project:<site>:role:<lowercase-URL-encoded-label>`. The resource, rather than a display label or role ID alone, defines visibility.
 
-## Source integration limits
+## Workflow controls
 
-Initial definitions are reviewed source workflows, not an exhaustive discovery or live synchronization claim. External workflow controls link to the source website. Pausing/removing a listing does not pause/delete source schedules. Private source histories and roles are not inferred. Source automation cannot be triggered through the hub until a source-specific connector enforces its native permissions and returns a real receipt. No outbound messaging, treasury action or arbitrary URL dispatch is implemented. Hub automation currently supports only the fixed read-only Roles health endpoint. Automated runs are manually triggered; this release does not add background schedules.
+Ordered steps, human/automated classification, role/site/status filtering, sorting, and authorized export are available. Hub-managed human runs store ordered completion notes and support pause/resume/cancel with revision checks. A fixed automated Roles health check retains the actual source result. Removal cancels open hub runs and retains historical records.
+
+Initial source-reviewed definitions are a starting inventory, not exhaustive automatic discovery. Source controls link to the owning website; pausing/removing a hub listing does not change a source schedule. Private source history is not imported. Remote controls need source-specific connectors and native permission enforcement. No outbound workflow messaging, treasury action, arbitrary URL dispatch or new background schedule is enabled.
 
 ## Development
 
-Node 22+, `npm ci`, `npm run dev`, `npm test`, `npm run build`. Provision `DATABASE_URL`, `APP_ORIGIN`, and optionally `ETH_RPC_URL` server-side. Run the additive migration/seed with `node --env-file=.env.local scripts/migrate.mjs`. Schema applies only workflow tables; existing definitions are not overwritten. Production must use `APP_ORIGIN=https://workflow.bittrees.org` and HTTPS. Secure cookies are not weakened in local preview.
+Node 22+, `npm ci`, `npm run dev`, `npm test`, `npm run build`. Server values: `DATABASE_URL`, `APP_ORIGIN`, `ETH_RPC_URL`, `RESEND_API_KEY`, `MAIL_FROM`, and optional `WORKFLOW_SIGNIN_ALLOWLIST`. The verified Bittrees sender is `Bittrees Workflows <workflow@bittrees.org>`.
 
-Secrets are excluded from Git and client bundles. API responses omit database/provider details. Catalogue has an explicit CORS allowlist for the public Roles and index views; private runs do not enable cross-origin access.
+Run `node --env-file=.env.local scripts/migrate.mjs` for additive schema and seed provisioning. Existing definitions are preserved. Production requires HTTPS and `APP_ORIGIN=https://workflow.bittrees.org`. No credentials are committed or included in client assets. Old generated deployment URLs retain the existing hosting-level authentication protection.

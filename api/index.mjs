@@ -1,6 +1,8 @@
+import {accessSnapshot,identityContext,canViewWorkflow,canExecute,canReadRun,canManageProject,ecosystemView,projectRoleViews,projectResource} from '../lib/access.mjs';
+import {sites} from '../lib/sites.mjs';
 import {workflowProposal} from '../lib/proposal.mjs';
 import {neon} from '@neondatabase/serverless';
-import {createHash,randomBytes,randomUUID} from 'node:crypto';
+import {createHash,randomBytes,randomUUID,randomInt,timingSafeEqual} from 'node:crypto';
 import {createPublicClient,http} from 'viem';import {mainnet} from 'viem/chains';import {parseSiweMessage} from 'viem/siwe';
 import {definition,advance,fail,admin,allowed} from '../lib/model.mjs';import {authorityCte,currentPolicy,definitions} from '../lib/storage.mjs';
 const ROOT='0x1b6c450fadb7c77191f152473fc2f79dc515fa77',RAGING='0xe5350d96fc3161bf5c385843ec5ee24e8b465b2f';
@@ -21,10 +23,26 @@ export function createHandler({connect=()=>neon(process.env.DATABASE_URL),fetche
  if(!b||Array.isArray(b)||typeof b!=='object')throw fail('Invalid request.');
  if(!process.env.DATABASE_URL)throw fail('Workflow storage is not configured.',503);
  const sql=connect();
- if(route==='catalogue'&&req.method==='GET'){
- if(['https://roles.bittrees.org','https://index.bittrees.org'].includes(req.headers.origin)){res.setHeader('Access-Control-Allow-Origin',req.headers.origin);res.setHeader('Vary','Origin');}
- return send(200,{workflows:await definitions(sql),authority:'https://roles.bittrees.org',coverage:'Source-reviewed registry. Source execution history is not imported automatically.'});}
  async function limit(bucket,max){const key=hash(`${bucket}|${req.headers['x-forwarded-for']||'unknown'}|${Math.floor(Date.now()/600000)}`);const [r]=await sql`INSERT INTO workflow_rate_limits(key,count,expires_at) VALUES(${key},1,now()+interval '10 minutes') ON CONFLICT(key) DO UPDATE SET count=workflow_rate_limits.count+1 RETURNING count`;if(r.count>max)throw fail('Please try again in a few minutes.',429);}
+ async function establish(identity){const value=randomBytes(32).toString('hex');await sql`INSERT INTO workflow_sessions(hash,identity,expires_at) VALUES(${hash(value)},${identity},now()+interval '8 hours')`;setCookie(res,'__Host-workflow',value,28800);}
+ async function emailEligible(identity){const {policy,context}=await accessSnapshot(sql,identity);return context.subjects.length>1||String(process.env.WORKFLOW_SIGNIN_ALLOWLIST||'').split(',').map(x=>x.trim().toLowerCase()).includes(identity)||(policy?.grants||[]).some(g=>g.principal===identity&&Date.parse(g.expiresAt)>Date.now());}
+ if(route==='auth/email'&&req.method==='POST'){
+ await limit('email',5);const email=String(b.email||'').trim().toLowerCase();if(email.length>254||! /^[^\s@,<>]+@[^\s@,<>]+\.[^\s@,<>]+$/.test(email))throw fail('Enter a valid email address.');
+ const challenge=randomBytes(32).toString('hex');
+ if(await emailEligible(email)){
+ if(!process.env.RESEND_API_KEY||!process.env.MAIL_FROM)throw fail('Email sign-in is temporarily unavailable.',503);
+ const code=String(randomInt(100000000)).padStart(8,'0');await sql`DELETE FROM workflow_email_challenges WHERE identity=${email}`;await sql`INSERT INTO workflow_email_challenges(hash,identity,code_hash,expires_at) VALUES(${hash(challenge)},${email},${hash(challenge+':'+code)},now()+interval '10 minutes')`;
+ const r=await fetcher('https://api.resend.com/emails',{method:'POST',redirect:'error',signal:AbortSignal.timeout(10000),headers:{Authorization:'Bearer '+process.env.RESEND_API_KEY,'Content-Type':'application/json'},body:JSON.stringify({from:process.env.MAIL_FROM,to:[email],subject:'Your Bittrees Workflows sign-in code',text:`Your Bittrees Workflows code is ${code}. It expires in 10 minutes and works once. Your current Roles permissions determine which workflows you can see.`})});
+ if(!r.ok){await sql`DELETE FROM workflow_email_challenges WHERE hash=${hash(challenge)}`;throw fail('Email sign-in is temporarily unavailable.',503);}
+ }
+ setCookie(res,'__Host-workflow-email',challenge,600);return send(200,{challenge,message:'If this email is registered, a sign-in code has been sent.'});}
+ if(route==='auth/verify-email'&&req.method==='POST'){
+ await limit('verify-email',30);const {challenge,code}=b;
+ if(typeof challenge!=='string'||! /^[a-f0-9]{64}$/.test(challenge)||! /^\d{8}$/.test(String(code))||cookie(req,'__Host-workflow-email')!==challenge)throw fail('Invalid or expired code.',401);
+ const [attempt]=await sql`UPDATE workflow_email_challenges SET attempts=attempts+1 WHERE hash=${hash(challenge)} AND attempts<5 AND expires_at>now() RETURNING code_hash`;
+ if(!attempt||!timingSafeEqual(Buffer.from(attempt.code_hash),Buffer.from(hash(challenge+':'+code))))throw fail('Invalid or expired code.',401);
+ const [record]=await sql`DELETE FROM workflow_email_challenges WHERE hash=${hash(challenge)} AND code_hash=${hash(challenge+':'+code)} AND attempts<=5 AND expires_at>now() RETURNING identity`;
+ if(!record||!await emailEligible(record.identity))throw fail('Invalid or expired code.',401);await establish(record.identity);return send(200,{ok:true});}
  if(route==='auth/nonce'&&req.method==='POST'){await limit('nonce',20);const nonce=randomBytes(24).toString('hex');await sql`INSERT INTO workflow_nonces(hash,expires_at) VALUES(${hash(nonce)},now()+interval '5 minutes')`;setCookie(res,'__Host-workflow-nonce',nonce,300);return send(200,{nonce,domain:new URL(origin()).host,uri:origin()});}
  if(route==='auth/wallet'&&req.method==='POST'){
  await limit('wallet',30);if(typeof b.message!=='string'||b.message.length>4000||typeof b.signature!=='string'||b.signature.length>12000)throw fail('Invalid sign-in request.');
@@ -33,37 +51,42 @@ export function createHandler({connect=()=>neon(process.env.DATABASE_URL),fetche
  const [challenge]=await sql`DELETE FROM workflow_nonces WHERE hash=${hash(nonce)} AND expires_at>now() RETURNING hash`;if(!challenge)throw fail('Wallet challenge already used.',401);
  const client=createPublicClient({chain:mainnet,transport:http(process.env.ETH_RPC_URL||'https://ethereum-rpc.publicnode.com',{timeout:10000})});
  if(!await client.verifyMessage({address:p.address,message:b.message,signature:b.signature}))throw fail('Wallet signature rejected.',401);
- const session=randomBytes(32).toString('hex');await sql`INSERT INTO workflow_sessions(hash,identity,expires_at) VALUES(${hash(session)},${p.address.toLowerCase()},now()+interval '8 hours')`;setCookie(res,'__Host-workflow',session,28800);return send(200,{ok:true});}
+ await establish(p.address.toLowerCase());return send(200,{ok:true});}
  const [session]=await sql`SELECT identity FROM workflow_sessions WHERE hash=${hash(cookie(req,'__Host-workflow'))} AND expires_at>now()`;const actor=session?.identity;
- if(route==='me'&&req.method==='GET'){
- const p=await currentPolicy(sql);const items=actor?await definitions(sql):[];
- return send(200,{identity:actor||null,admin:actor?admin(p,actor):false,permissions:items.filter(w=>allowed(p,actor,'workflow.execute',w.id)).map(w=>w.id),canReadRuns:actor?allowed(p,actor,'workflow.read','registry'):false,authority:'https://roles.bittrees.org',policyActive:Boolean(p&&Date.parse(p.expiresAt)>Date.now()),workflowAuthorityActive:Boolean(p?.scopes.some(s=>s.id==='workflow'&&s.mode==='roles-authoritative')&&Date.parse(p.expiresAt)>Date.now()),requestedAdmin:{name:'raging.eth',address:RAGING,status:admin(p,RAGING)?'active':'controller-approval-required'}});}
- if(!actor)throw fail('Connect your wallet to continue.',401);
+ if(!actor){if(route==='me'&&req.method==='GET')return send(200,{identity:null});throw fail('Sign in with Ethereum or email to continue.',401);}
  if(route==='auth/logout'&&req.method==='POST'){await sql`DELETE FROM workflow_sessions WHERE hash=${hash(cookie(req,'__Host-workflow'))}`;setCookie(res,'__Host-workflow','',0);return send(200,{ok:true});}
+ const {policy:p,context}=await accessSnapshot(sql,actor);
+ const items=await definitions(sql,true);
+ const visible=items.filter(w=>w.status!=='removed'&&canViewWorkflow(p,context,w));
+ const managedProjects=sites.filter(site=>canManageProject(p,context,site));
+ if(route==='me'&&req.method==='GET')return send(200,{identity:actor,canPrepareProposal:[RAGING,ROOT].includes(actor)||admin(p,context),admin:admin(p,context),ecosystemView:ecosystemView(p,context),managedProjects,permissions:visible.filter(w=>canExecute(p,context,w)).map(w=>w.id),canReadRuns:items.some(w=>canViewWorkflow(p,context,w)&&canReadRun(p,context,w)),authority:'https://roles.bittrees.org',policyActive:Boolean(p&&Date.parse(p.expiresAt)>Date.now()),workflowAuthorityActive:Boolean(p?.scopes.some(s=>s.id==='workflow'&&s.mode==='roles-authoritative')&&Date.parse(p.expiresAt)>Date.now()),requestedAdmin:{name:'raging.eth',address:RAGING,status:admin(p,identityContext(RAGING))?'active':'controller-approval-required'}});
+ if(route==='catalogue'&&req.method==='GET')return send(200,{workflows:visible,projectRoles:projectRoleViews(p,context,items.filter(w=>w.status!=='removed')),authority:'https://roles.bittrees.org',coverage:'Only workflows allowed by your current Roles grants. Source execution history is connected separately.'});
  if(route==='authority/proposal'&&req.method==='POST'){
- if(![RAGING,ROOT].includes(actor)&&!admin(await currentPolicy(sql),actor))throw fail('Only the requested administrator or current administrator can prepare this proposal.',403);
+ if(![RAGING,ROOT].includes(actor)&&!admin(p,context))throw fail('Only the requested administrator or current administrator can prepare this proposal.',403);
  const [head]=await sql`SELECT h.revision,h.digest,p.document FROM roles_authority_head h LEFT JOIN roles_authority_policies p ON p.digest=h.digest WHERE h.singleton=true`;if(!head)throw fail('Roles authority is unavailable.',503);
  const policy=workflowProposal(head);
  return send(200,{policy,controller:ROOT,activation:'Approve this exact policy through the controller Safe in TLD. Preparing it does not activate access.',roles:'https://roles.bittrees.org/authority',controllerUrl:'https://tld.bittrees.org'});}
- const p=await currentPolicy(sql);
- if(route==='runs'&&req.method==='GET'){if(!allowed(p,actor,'workflow.read','registry'))throw fail('Roles has not granted run-history access.',403);const rows=await sql`SELECT id,workflow_id,document,revision,created_at FROM workflow_runs ORDER BY created_at DESC LIMIT 100`;return send(200,{runs:rows.map(r=>({...r.document,id:r.id,workflowId:r.workflow_id,revision:r.revision,createdAt:r.created_at}))});}
+ if(route==='runs'&&req.method==='GET'){
+ const readable=items.filter(w=>canViewWorkflow(p,context,w)&&canReadRun(p,context,w)).map(w=>w.id);if(!readable.length)throw fail('Roles has not granted run-history access.',403);
+ const rows=await sql`SELECT id,workflow_id,document,revision,created_at FROM workflow_runs WHERE workflow_id=ANY(${readable}::text[]) ORDER BY created_at DESC LIMIT 100`;return send(200,{runs:rows.map(r=>({...r.document,id:r.id,workflowId:r.workflow_id,revision:r.revision,createdAt:r.created_at}))});}
  if(req.method!=='POST')throw fail('Not found.',404);
  await limit('writes',120);
  if(route==='workflows/create'){
  const w=definition.parse(b.workflow);const id=randomUUID();
- const rows=await sql.query(`WITH ${authorityCte}, inserted AS (INSERT INTO workflow_definitions(id,document) SELECT $4,$5::jsonb FROM authority RETURNING id), logged AS (INSERT INTO workflow_events(id,actor,action,workflow_id) SELECT $6::uuid,$1,'workflow.created',id FROM inserted) SELECT id FROM inserted`,[actor,'workflow.manage','registry',id,JSON.stringify({...w,id,evidence:'Registered in Workflow hub'}),randomUUID()]);
+ const rows=await sql.query(`WITH ${authorityCte}, inserted AS (INSERT INTO workflow_definitions(id,document) SELECT $4,$5::jsonb FROM authority RETURNING id), logged AS (INSERT INTO workflow_events(id,actor,action,workflow_id) SELECT $6::uuid,$1,'workflow.created',id FROM inserted) SELECT id FROM inserted`,[actor,'workflow.manage',projectResource(w.site),id,JSON.stringify({...w,id,evidence:'Registered in Workflow hub'}),randomUUID()]);
  if(!rows.length)throw fail('Roles has not granted workflow administration.',403);return send(200,{id});}
  const [record]=await sql`SELECT id,document,status,revision FROM workflow_definitions WHERE id=${String(b.workflowId||'')} AND status<>'removed'`;if(!record)throw fail('Workflow not found.',404);
  const w={...record.document,id:record.id,status:record.status,revision:record.revision};
+ if(!canViewWorkflow(p,context,w))throw fail('Workflow not found.',404);
  if(route==='workflows/status'){
  if(!['active','paused','removed'].includes(b.status)||!Number.isInteger(b.revision))throw fail('Choose a valid status and current revision.');
- const rows=await sql.query(`WITH ${authorityCte}, changed AS (UPDATE workflow_definitions SET status=$5,revision=revision+1,updated_at=now() WHERE id=$4 AND revision=$6 AND status<>'removed' AND EXISTS(SELECT 1 FROM authority) RETURNING id,revision), stopped AS (UPDATE workflow_runs SET document=jsonb_set(document,'{status}','"cancelled"'::jsonb),revision=revision+1,updated_at=now() WHERE workflow_id=$4 AND document->>'status' IN ('running','paused') AND $5='removed' AND EXISTS(SELECT 1 FROM changed)), logged AS (INSERT INTO workflow_events(id,actor,action,workflow_id) SELECT $7::uuid,$1,'workflow.'||$5,id FROM changed) SELECT * FROM changed`,[actor,'workflow.manage','registry',w.id,b.status,b.revision,randomUUID()]);
+ const rows=await sql.query(`WITH ${authorityCte}, changed AS (UPDATE workflow_definitions SET status=$5,revision=revision+1,updated_at=now() WHERE id=$4 AND revision=$6 AND status<>'removed' AND EXISTS(SELECT 1 FROM authority) RETURNING id,revision), stopped AS (UPDATE workflow_runs SET document=jsonb_set(document,'{status}','"cancelled"'::jsonb),revision=revision+1,updated_at=now() WHERE workflow_id=$4 AND document->>'status' IN ('running','paused') AND $5='removed' AND EXISTS(SELECT 1 FROM changed)), logged AS (INSERT INTO workflow_events(id,actor,action,workflow_id) SELECT $7::uuid,$1,'workflow.'||$5,id FROM changed) SELECT * FROM changed`,[actor,'workflow.manage',projectResource(w.site),w.id,b.status,b.revision,randomUUID()]);
  if(!rows.length)throw fail('Authority or workflow changed. Refresh before retrying.',409);return send(200,{...rows[0],sourceEffect:'Source schedules and source permissions are unchanged.'});}
  if(route==='runs/start'){
  if(w.control!=='hub')throw fail('Use the source website to trigger this workflow.',409);if(!uuid(b.operationId))throw fail('A stable operation ID is required.');
  const runId=randomUUID(),run={status:'running',name:w.name,kind:w.kind,definitionRevision:w.revision,steps:w.steps.map(s=>({...s,status:'pending'}))};
  const rows=await sql.query(`WITH ${authorityCte}, eligible AS (SELECT id FROM workflow_definitions WHERE id=$4 AND status='active' AND revision=$8 FOR SHARE), inserted AS (INSERT INTO workflow_runs(id,workflow_id,actor,operation_id,document) SELECT $5::uuid,$4,$1,$6::uuid,$7::jsonb FROM authority,eligible ON CONFLICT(actor,operation_id) DO NOTHING RETURNING id,document,revision), logged AS (INSERT INTO workflow_events(id,actor,action,workflow_id,run_id) SELECT $9::uuid,$1,'run.started',$4,id FROM inserted) SELECT * FROM inserted`,[actor,'workflow.execute',w.id,w.id,runId,b.operationId,JSON.stringify(run),w.revision,randomUUID()]);
- if(!rows.length){const [old]=await sql`SELECT id,workflow_id FROM workflow_runs WHERE actor=${actor} AND operation_id=${b.operationId}`;if(old&&old.workflow_id===w.id&&allowed(await currentPolicy(sql),actor,'workflow.execute',w.id))return send(200,{id:old.id,replayed:true});throw fail('Authority or workflow changed; refresh before starting.',409);}
+ if(!rows.length){const [old]=await sql`SELECT id,workflow_id FROM workflow_runs WHERE actor=${actor} AND operation_id=${b.operationId}`;const fresh=await accessSnapshot(sql,actor);if(old&&old.workflow_id===w.id&&canExecute(fresh.policy,fresh.context,w))return send(200,{id:old.id,replayed:true});throw fail('Authority or workflow changed; refresh before starting.',409);}
  if(w.kind==='automated'){
  let result;try{const r=await fetcher('https://roles.bittrees.org/api/health',{signal:AbortSignal.timeout(10000),redirect:'error'});const data=await r.json();if(!r.ok||data.ok!==true)throw Error();result={...run,status:'completed',steps:run.steps.map(s=>({...s,status:'completed',note:'Roles health endpoint returned an available service.',completedAt:new Date().toISOString()}))};}catch{result={...run,status:'failed',steps:run.steps.map(s=>({...s,status:'failed',note:'Roles did not confirm availability. Retry with a new run.'}))};}
  // Commit the receipt only under current authority and active workflow state.

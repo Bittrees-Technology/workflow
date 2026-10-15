@@ -1,6 +1,6 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {PGlite} from '@electric-sql/pglite';import {readFileSync} from 'node:fs';import {authorityCte} from '../lib/storage.mjs';
 const actor='0x'+'a'.repeat(40);const db=new PGlite();
-await db.exec(`CREATE TABLE roles_authority_head(singleton boolean PRIMARY KEY,revision integer,digest text);CREATE TABLE roles_authority_policies(digest text PRIMARY KEY,document jsonb);`);await db.exec(readFileSync(new URL('../schema.sql',import.meta.url),'utf8'));
+await db.exec(`CREATE TABLE roles_identity_links(identity text PRIMARY KEY,profile_id uuid NOT NULL);CREATE TABLE roles_authority_head(singleton boolean PRIMARY KEY,revision integer,digest text);CREATE TABLE roles_authority_policies(digest text PRIMARY KEY,document jsonb);`);await db.exec(readFileSync(new URL('../schema.sql',import.meta.url),'utf8'));
 const p={expiresAt:new Date(Date.now()+600000).toISOString(),scopes:[{id:'workflow',mode:'roles-authoritative'}],roles:[{id:'admin',scope:'workflow',authentication:'wallet',actions:['workflow.manage']}],grants:[{role:'admin',principal:actor,resources:['registry'],expiresAt:new Date(Date.now()+500000).toISOString()}],suspensions:[]};
 await db.query('INSERT INTO roles_authority_policies VALUES($1,$2)', ['policy1',p]);await db.exec("INSERT INTO roles_authority_head VALUES(true,1,'policy1')");
 const guarded=(who=actor,action='workflow.manage',resource='registry')=>db.query(`WITH ${authorityCte} SELECT * FROM authority`,[who,action,resource]);
