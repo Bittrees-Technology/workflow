@@ -53,3 +53,9 @@ Run `node --env-file=.env.local scripts/migrate.mjs` for additive schema and see
 Since 15 October 2026, production uses `bittrees_workflow` with login `workflow_production` on `main` in Neon project `bittrees-consolidated` (`holy-brook-94367840`, Frankfurt). Roles remains the authority source in its separate `bittrees_roles` database. Five foreign tables expose authority heads, policies, identity links, partnership councils and BGov balances through `workflow_roles_access`; `ROLES_DATABASE_URL` supports the separately scoped direct BGov write path.
 
 Restore Workflow-owned tables and Roles separately, then recreate the scoped foreign-table mappings and credentials before enabling traffic. The seven old projects have been retired; encrypted backups and recovery keys remain retained. Preview and staging use isolated branches, and Bounties remains on Supabase. Rebuild any code rollback with current environment values rather than promoting an old deployment with retired connection strings.
+
+## News briefing workflows
+
+The News briefing creation listing covers source metadata, generation, validation and IPFS revision storage. News remains the executor. Three hub-managed human workflows support key-point investigation, context expansion and limitations review with ordered evidence notes, existing Roles enforcement and source permissions. They do not automatically ingest briefing text or dispatch downstream actions.
+
+Register these four additive definitions using `node --env-file=<server-environment> scripts/register-news-workflows.mjs`. Registration preserves existing definitions and does not start runs or modify grants. Existing exact-ID viewers need an independently authorized grant for the new IDs; project-scoped visibility continues through the existing access rules.
