@@ -5,3 +5,5 @@ CREATE TABLE IF NOT EXISTS workflow_events (id uuid PRIMARY KEY, actor text NOT 
 CREATE TABLE IF NOT EXISTS workflow_sessions (hash text PRIMARY KEY, identity text NOT NULL, expires_at timestamptz NOT NULL);
 CREATE TABLE IF NOT EXISTS workflow_nonces (hash text PRIMARY KEY, expires_at timestamptz NOT NULL);
 CREATE TABLE IF NOT EXISTS workflow_rate_limits (key text PRIMARY KEY, count integer NOT NULL, expires_at timestamptz NOT NULL);
+CREATE TABLE IF NOT EXISTS workflow_email_challenges (hash text PRIMARY KEY, identity text NOT NULL, code_hash text NOT NULL, attempts integer NOT NULL DEFAULT 0, expires_at timestamptz NOT NULL);
+CREATE INDEX IF NOT EXISTS workflow_email_identity ON workflow_email_challenges(identity);
