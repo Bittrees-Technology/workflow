@@ -47,3 +47,9 @@ Initial source-reviewed definitions are a starting inventory, not exhaustive aut
 Node 22+, `npm ci`, `npm run dev`, `npm test`, `npm run build`. Server values: `DATABASE_URL`, `APP_ORIGIN`, `ETH_RPC_URL`, server-only `BGOV_RPC_URL`, `RESEND_API_KEY`, `MAIL_FROM`, and optional `WORKFLOW_SIGNIN_ALLOWLIST`. The verified Bittrees sender is `Bittrees Workflows <workflow@bittrees.org>`.
 
 Run `node --env-file=.env.local scripts/migrate.mjs` for additive schema and seed provisioning. Existing definitions are preserved. Production requires HTTPS and `APP_ORIGIN=https://workflow.bittrees.org`. No credentials are committed or included in client assets. Old generated deployment URLs retain the existing hosting-level authentication protection.
+
+## Production database and recovery
+
+Since 15 October 2026, production uses `bittrees_workflow` with login `workflow_production` on `main` in Neon project `bittrees-consolidated` (`holy-brook-94367840`, Frankfurt). Roles remains the authority source in its separate `bittrees_roles` database. Five foreign tables expose authority heads, policies, identity links, partnership councils and BGov balances through `workflow_roles_access`; `ROLES_DATABASE_URL` supports the separately scoped direct BGov write path.
+
+Restore Workflow-owned tables and Roles separately, then recreate the scoped foreign-table mappings and credentials before enabling traffic. The seven old projects have been retired; encrypted backups and recovery keys remain retained. Preview and staging use isolated branches, and Bounties remains on Supabase. Rebuild any code rollback with current environment values rather than promoting an old deployment with retired connection strings.
