@@ -1,19 +1,5 @@
 {
-  "version": 1,
-  "audience": "https://roles.bittrees.org",
-  "chainId": 1,
-  "scopes": [
-    {
-      "id": "workflow",
-      "domain": "workflow.bittrees.eth",
-      "mode": "roles-authoritative"
-    },
-    {
-      "id": "partnership",
-      "domain": "bittrees.eth",
-      "mode": "roles-authoritative"
-    }
-  ],
+  "nonce": "e07d78340ae1e97e18be2556535d676407536bdb188f8040cf71ed512c4d29b8",
   "roles": [
     {
       "id": "workflow.administrator",
@@ -496,27 +482,36 @@
   "grants": [
     {
       "id": "workflow-raging-admin",
-      "principal": "0xe5350d96fc3161bf5c385843ec5ee24e8b465b2f",
       "role": "workflow.administrator",
+      "expiresAt": "2026-11-14T16:29:28.749Z",
+      "principal": "0xe5350d96fc3161bf5c385843ec5ee24e8b465b2f",
       "resources": [
         "registry"
-      ],
-      "expiresAt": "2026-11-14T16:25:56.978Z"
+      ]
     }
   ],
-  "suspensions": [],
+  "scopes": [
+    {
+      "id": "workflow",
+      "mode": "roles-authoritative",
+      "domain": "workflow.bittrees.eth"
+    },
+    {
+      "id": "partnership",
+      "mode": "roles-authoritative",
+      "domain": "bittrees.eth"
+    }
+  ],
+  "chainId": 1,
+  "version": 1,
+  "audience": "https://roles.bittrees.org",
+  "issuedAt": "2026-10-15T16:29:28.749Z",
   "revision": 1,
-  "previousDigest": null,
-  "issuedAt": "2026-10-15T16:25:56.978Z",
-  "expiresAt": "2026-11-14T16:25:56.978Z",
-  "nonce": "369cfea1730dcd29e819b4a1c3b44a8fa202c460550e52a9e549fb5574016c01",
+  "expiresAt": "2026-11-14T16:29:28.749Z",
   "partnership": {
-    "version": 1,
-    "id": "5c3a70a8-b8bd-4697-8880-00930d2afbbf",
+    "id": "9e447726-5778-4bc3-ace5-b55ca2f4436c",
     "rule": "strict-majority",
-    "initialPartners": [
-      "0xe5350d96fc3161bf5c385843ec5ee24e8b465b2f"
-    ],
+    "version": 1,
     "projects": [
       "roles",
       "gov",
@@ -531,6 +526,11 @@
       "ai",
       "tld",
       "mail"
+    ],
+    "initialPartners": [
+      "0xe5350d96fc3161bf5c385843ec5ee24e8b465b2f"
     ]
-  }
+  },
+  "suspensions": [],
+  "previousDigest": null
 }

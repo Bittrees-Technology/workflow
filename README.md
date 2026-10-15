@@ -24,9 +24,9 @@ Verified email/wallet/profile links come only from `roles_identity_links`; no li
 
 ## Authority activation
 
-No role grants are activated by deployment. `raging.eth` resolved on 15 October 2026 to `0xE5350D96FC3161BF5c385843ec5ee24E8B465B2f`; its requested administrator grant remains pending controller Safe approval. It is wallet-bound and does not transfer with a later ENS transfer.
+No role grants are activated by deployment. The approved activation and exact policy are recorded in `docs/admin-policy-proposal.json`. `raging.eth` resolved on 15 October 2026 to `0xE5350D96FC3161BF5c385843ec5ee24E8B465B2f`; its administrator grant was activated as policy revision 1 on 15 October 2026 after finalized controller Safe approval. The initial validity ends on 14 November 2026. It is wallet-bound and does not transfer with a later ENS transfer.
 
-Connect that wallet and choose **Workflow authority → Prepare admin proposal**, or regenerate the saved proposal with `node --env-file=.env.local scripts/prepare-policy.mjs`. Review its `policy` document through TLD **Controller policies**, obtain the controller Safe threshold approval, execute and activate it. Existing policy entries are preserved; expired grants are not revived. Regenerate if the authority head changes.
+For a future policy update, use TLD **Controller policies** to load and review the bootstrap draft, or regenerate a proposal with `node --env-file=.env.local scripts/prepare-policy.mjs`. Review its `policy` document through TLD **Controller policies**, obtain the controller Safe threshold approval, execute and activate it. Existing policy entries are preserved; expired grants are not revived. Regenerate if the authority head changes.
 
 The proposal also bootstraps raging.eth as the sole full partner under a strict-majority council. After activation, use Roles → Partner decisions for assignments of Partner, Junior partner, Associate, and project administrator. Full partners alone vote; junior partners and associates do not. One of one initially suffices; adding a second full partner makes the next threshold two of two, and three partners require two approvals. Each vote needs the exact partner wallet signature. Project administrators manage only their approved project; partners receive ecosystem viewing without workflow execution authority.
 
