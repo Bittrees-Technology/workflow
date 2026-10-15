@@ -8,6 +8,11 @@
         "id": "workflow",
         "domain": "workflow.bittrees.eth",
         "mode": "roles-authoritative"
+      },
+      {
+        "id": "partnership",
+        "domain": "bittrees.eth",
+        "mode": "roles-authoritative"
       }
     ],
     "roles": [
@@ -27,6 +32,22 @@
         "actions": [
           "workflow.ecosystem.read",
           "workflow.roles.read"
+        ],
+        "authentication": "verified-identity"
+      },
+      {
+        "id": "bittrees.junior-partner",
+        "scope": "partnership",
+        "actions": [
+          "membership.read"
+        ],
+        "authentication": "verified-identity"
+      },
+      {
+        "id": "bittrees.associate",
+        "scope": "partnership",
+        "actions": [
+          "membership.read"
         ],
         "authentication": "verified-identity"
       },
@@ -481,15 +502,38 @@
         "resources": [
           "registry"
         ],
-        "expiresAt": "2026-11-14T15:25:56.709Z"
+        "expiresAt": "2026-11-14T16:25:56.978Z"
       }
     ],
     "suspensions": [],
     "revision": 1,
     "previousDigest": null,
-    "issuedAt": "2026-10-15T15:25:56.709Z",
-    "expiresAt": "2026-11-14T15:25:56.709Z",
-    "nonce": "61185af6a948f860e665a567f64f66709fda5e17c459f469e41b1f682b9b9890"
+    "issuedAt": "2026-10-15T16:25:56.978Z",
+    "expiresAt": "2026-11-14T16:25:56.978Z",
+    "nonce": "369cfea1730dcd29e819b4a1c3b44a8fa202c460550e52a9e549fb5574016c01",
+    "partnership": {
+      "version": 1,
+      "id": "5c3a70a8-b8bd-4697-8880-00930d2afbbf",
+      "rule": "strict-majority",
+      "initialPartners": [
+        "0xe5350d96fc3161bf5c385843ec5ee24e8b465b2f"
+      ],
+      "projects": [
+        "roles",
+        "gov",
+        "research",
+        "capital",
+        "crm",
+        "autonote",
+        "news",
+        "insights",
+        "mercado",
+        "mcp",
+        "ai",
+        "tld",
+        "mail"
+      ]
+    }
   },
   "controller": "0x1B6c450FaDB7c77191f152473FC2f79dC515FA77",
   "requestedAdministrator": {
