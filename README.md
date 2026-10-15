@@ -7,7 +7,7 @@ Private workflow hub at https://workflow.bittrees.org. Ethereum SIWE and email-c
 No workflow definitions, counts, roles, steps or history are returned anonymously. The browser bundle contains UI code, not seeded workflow data. Catalogue, filters, counts, website lists and exports use only server-authorized records. The parallel Roles view applies the identical shared access contract and never returns grant principals.
 
 - Workflow administrator: current `workflow.manage` grant on `registry`; can view/manage across projects.
-- Bittrees partner: `workflow.ecosystem.read` on `ecosystem`; can view workflows and project role definitions across the ecosystem. This does not grant execution, mutations, private run evidence, source messaging or treasury access.
+- Bittrees partner (assigned role plus at least 420 BGOV): `workflow.ecosystem.read` on `ecosystem`; can view workflows and project role definitions across the ecosystem. This does not grant execution, mutations, private run evidence, source messaging or treasury access.
 - Project administrator: `workflow.project.read`, `workflow.project.manage`, and `workflow.roles.read` on `project:<site>`; sees/administers workflows and role definitions only for that project.
 - Role member: `workflow.role.read` on an exact project-role resource, such as `project:crm:role:researcher`; sees definitions containing that responsible role in that project. Repeated role labels in other projects do not match.
 - Exact workflow permissions: `workflow.read` / `workflow.execute` on a workflow ID are supported. Private run evidence additionally needs `workflow.history.read` on that ID/project or the legacy explicit `workflow.read` on `registry`; administrators retain their corresponding scope.
@@ -30,6 +30,8 @@ For a future policy update, use TLD **Controller policies** to load and review t
 
 The proposal also bootstraps raging.eth as the sole full partner under a strict-majority council. After activation, use Roles → Partner decisions for assignments of Partner, Junior partner, Associate, and project administrator. Full partners alone vote; junior partners and associates do not. One of one initially suffices; adding a second full partner makes the next threshold two of two, and three partners require two approvals. Each vote needs the exact partner wallet signature. Project administrators manage only their approved project; partners receive ecosystem viewing without workflow execution authority.
 
+Tier eligibility additionally requires BGOV on Ethereum mainnet: Partner 420, Junior partner 210, Associate 69. Holdings alone confer no role. Below-threshold tier access pauses; read evidence lasts at most 30 seconds, while proposals and votes require fresh common-block verification. Only eligible full partners count as deciders. A separate administrator grant retains its own permissions.
+
 Council decisions are bound to the current signed policy, membership revision, and exact role change. Membership changes invalidate other pending proposals. The final full partner cannot be removed. The controller Safe retains ultimate policy authority, and its owners/threshold are unchanged. Only that Safe can grant global workflow administration. The raw signed policy remains immutable; server-side access derives bounded workflow grants from approved council assignments, capped by policy expiry and suspensions. Assignments remain until revoked while the controller policy is valid; renew before expiry. No deployment activates access.
 
 The proposal defines per-project role-viewer permission templates without assigning them. A project-role template ID is `workflow.role.<site>.<role-slug>`; its resource is `project:<site>:role:<lowercase-URL-encoded-label>`. The resource, rather than a display label or role ID alone, defines visibility.
@@ -42,6 +44,6 @@ Initial source-reviewed definitions are a starting inventory, not exhaustive aut
 
 ## Development
 
-Node 22+, `npm ci`, `npm run dev`, `npm test`, `npm run build`. Server values: `DATABASE_URL`, `APP_ORIGIN`, `ETH_RPC_URL`, `RESEND_API_KEY`, `MAIL_FROM`, and optional `WORKFLOW_SIGNIN_ALLOWLIST`. The verified Bittrees sender is `Bittrees Workflows <workflow@bittrees.org>`.
+Node 22+, `npm ci`, `npm run dev`, `npm test`, `npm run build`. Server values: `DATABASE_URL`, `APP_ORIGIN`, `ETH_RPC_URL`, server-only `BGOV_RPC_URL`, `RESEND_API_KEY`, `MAIL_FROM`, and optional `WORKFLOW_SIGNIN_ALLOWLIST`. The verified Bittrees sender is `Bittrees Workflows <workflow@bittrees.org>`.
 
 Run `node --env-file=.env.local scripts/migrate.mjs` for additive schema and seed provisioning. Existing definitions are preserved. Production requires HTTPS and `APP_ORIGIN=https://workflow.bittrees.org`. No credentials are committed or included in client assets. Old generated deployment URLs retain the existing hosting-level authentication protection.
