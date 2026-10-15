@@ -1,0 +1,52 @@
+{
+  "policy": {
+    "version": 1,
+    "audience": "https://roles.bittrees.org",
+    "chainId": 1,
+    "scopes": [
+      {
+        "id": "workflow",
+        "domain": "workflow.bittrees.eth",
+        "mode": "roles-authoritative"
+      }
+    ],
+    "roles": [
+      {
+        "id": "workflow.administrator",
+        "scope": "workflow",
+        "actions": [
+          "workflow.manage",
+          "workflow.execute",
+          "workflow.read"
+        ],
+        "authentication": "wallet"
+      }
+    ],
+    "grants": [
+      {
+        "id": "workflow-raging-admin",
+        "principal": "0xe5350d96fc3161bf5c385843ec5ee24e8b465b2f",
+        "role": "workflow.administrator",
+        "resources": [
+          "registry"
+        ],
+        "expiresAt": "2026-11-14T14:30:07.918Z"
+      }
+    ],
+    "suspensions": [],
+    "revision": 1,
+    "previousDigest": null,
+    "issuedAt": "2026-10-15T14:30:07.918Z",
+    "expiresAt": "2026-11-14T14:30:07.918Z",
+    "nonce": "00cd5f8e36a9971f0371cccaa0eff9e1c32be2da04e423a66ddbcb301b652884"
+  },
+  "controller": "0x1B6c450FaDB7c77191f152473FC2f79dC515FA77",
+  "requestedAdministrator": {
+    "ens": "raging.eth",
+    "address": "0xE5350D96FC3161BF5c385843ec5ee24E8B465B2f",
+    "resolvedOn": "2026-10-15"
+  },
+  "activation": "Pending controller Safe approval in TLD. No access has been granted.",
+  "rolesUrl": "https://roles.bittrees.org/authority",
+  "controllerUrl": "https://tld.bittrees.org"
+}

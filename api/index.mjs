@@ -1,3 +1,4 @@
+import {workflowProposal} from '../lib/proposal.mjs';
 import {neon} from '@neondatabase/serverless';
 import {createHash,randomBytes,randomUUID} from 'node:crypto';
 import {createPublicClient,http} from 'viem';import {mainnet} from 'viem/chains';import {parseSiweMessage} from 'viem/siwe';
@@ -7,7 +8,7 @@ const hash=v=>createHash('sha256').update(v).digest('hex'),origin=()=>process.en
 const cookie=(req,name)=>String(req.headers.cookie||'').split(';').map(x=>x.trim()).find(x=>x.startsWith(name+'='))?.slice(name.length+1)||'';
 const setCookie=(res,name,value,age)=>res.setHeader('Set-Cookie',`${name}=${value}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${age}`);
 const uuid=v=>typeof v==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(v);
-export default async function handler(req,res){
+export function createHandler({connect=()=>neon(process.env.DATABASE_URL),fetcher=fetch}={}){return async function handler(req,res){
  res.setHeader('Cache-Control','no-store');res.setHeader('X-Robots-Tag','noindex');
  const send=(status,body)=>res.status(status).json(body);
  try{
@@ -19,7 +20,7 @@ export default async function handler(req,res){
  if(typeof b==='string'){try{b=JSON.parse(b||'{}');}catch{throw fail('Invalid JSON.');}}
  if(!b||Array.isArray(b)||typeof b!=='object')throw fail('Invalid request.');
  if(!process.env.DATABASE_URL)throw fail('Workflow storage is not configured.',503);
- const sql=neon(process.env.DATABASE_URL);
+ const sql=connect();
  if(route==='catalogue'&&req.method==='GET'){
  if(['https://roles.bittrees.org','https://index.bittrees.org'].includes(req.headers.origin)){res.setHeader('Access-Control-Allow-Origin',req.headers.origin);res.setHeader('Vary','Origin');}
  return send(200,{workflows:await definitions(sql),authority:'https://roles.bittrees.org',coverage:'Source-reviewed registry. Source execution history is not imported automatically.'});}
@@ -42,12 +43,7 @@ export default async function handler(req,res){
  if(route==='authority/proposal'&&req.method==='POST'){
  if(![RAGING,ROOT].includes(actor)&&!admin(await currentPolicy(sql),actor))throw fail('Only the requested administrator or current administrator can prepare this proposal.',403);
  const [head]=await sql`SELECT h.revision,h.digest,p.document FROM roles_authority_head h LEFT JOIN roles_authority_policies p ON p.digest=h.digest WHERE h.singleton=true`;if(!head)throw fail('Roles authority is unavailable.',503);
- const now=Date.now(),expiresAt=new Date(now+30*86400000).toISOString();
- const base=head.document?structuredClone(head.document):{version:1,audience:'https://roles.bittrees.org',chainId:1,scopes:[],roles:[],grants:[],suspensions:[]};
- const policy={...base,revision:Number(head.revision)+1,previousDigest:head.digest,issuedAt:new Date(now).toISOString(),expiresAt:head.document?.expiresAt&&Date.parse(head.document.expiresAt)>now?head.document.expiresAt:expiresAt,nonce:randomBytes(32).toString('hex')};
- policy.scopes=policy.scopes.filter(s=>s.id!=='workflow').concat({id:'workflow',domain:'workflow.bittrees.eth',mode:'roles-authoritative'});
- policy.roles=policy.roles.filter(r=>r.id!=='workflow.administrator').concat({id:'workflow.administrator',scope:'workflow',actions:['workflow.manage','workflow.execute','workflow.read'],authentication:'wallet'});
- policy.grants=policy.grants.filter(g=>g.id!=='workflow-raging-admin').concat({id:'workflow-raging-admin',principal:RAGING,role:'workflow.administrator',resources:['registry'],expiresAt:policy.expiresAt});
+ const policy=workflowProposal(head);
  return send(200,{policy,controller:ROOT,activation:'Approve this exact policy through the controller Safe in TLD. Preparing it does not activate access.',roles:'https://roles.bittrees.org/authority',controllerUrl:'https://tld.bittrees.org'});}
  const p=await currentPolicy(sql);
  if(route==='runs'&&req.method==='GET'){if(!allowed(p,actor,'workflow.read','registry'))throw fail('Roles has not granted run-history access.',403);const rows=await sql`SELECT id,workflow_id,document,revision,created_at FROM workflow_runs ORDER BY created_at DESC LIMIT 100`;return send(200,{runs:rows.map(r=>({...r.document,id:r.id,workflowId:r.workflow_id,revision:r.revision,createdAt:r.created_at}))});}
@@ -69,7 +65,7 @@ export default async function handler(req,res){
  const rows=await sql.query(`WITH ${authorityCte}, eligible AS (SELECT id FROM workflow_definitions WHERE id=$4 AND status='active' AND revision=$8 FOR SHARE), inserted AS (INSERT INTO workflow_runs(id,workflow_id,actor,operation_id,document) SELECT $5::uuid,$4,$1,$6::uuid,$7::jsonb FROM authority,eligible ON CONFLICT(actor,operation_id) DO NOTHING RETURNING id,document,revision), logged AS (INSERT INTO workflow_events(id,actor,action,workflow_id,run_id) SELECT $9::uuid,$1,'run.started',$4,id FROM inserted) SELECT * FROM inserted`,[actor,'workflow.execute',w.id,w.id,runId,b.operationId,JSON.stringify(run),w.revision,randomUUID()]);
  if(!rows.length){const [old]=await sql`SELECT id,workflow_id FROM workflow_runs WHERE actor=${actor} AND operation_id=${b.operationId}`;if(old&&old.workflow_id===w.id&&allowed(await currentPolicy(sql),actor,'workflow.execute',w.id))return send(200,{id:old.id,replayed:true});throw fail('Authority or workflow changed; refresh before starting.',409);}
  if(w.kind==='automated'){
- let result;try{const r=await fetch('https://roles.bittrees.org/api/health',{signal:AbortSignal.timeout(10000),redirect:'error'});const data=await r.json();if(!r.ok||data.ok!==true)throw Error();result={...run,status:'completed',steps:run.steps.map(s=>({...s,status:'completed',note:'Roles health endpoint returned an available service.',completedAt:new Date().toISOString()}))};}catch{result={...run,status:'failed',steps:run.steps.map(s=>({...s,status:'failed',note:'Roles did not confirm availability. Retry with a new run.'}))};}
+ let result;try{const r=await fetcher('https://roles.bittrees.org/api/health',{signal:AbortSignal.timeout(10000),redirect:'error'});const data=await r.json();if(!r.ok||data.ok!==true)throw Error();result={...run,status:'completed',steps:run.steps.map(s=>({...s,status:'completed',note:'Roles health endpoint returned an available service.',completedAt:new Date().toISOString()}))};}catch{result={...run,status:'failed',steps:run.steps.map(s=>({...s,status:'failed',note:'Roles did not confirm availability. Retry with a new run.'}))};}
  // Commit the receipt only under current authority and active workflow state.
  const saved=await sql.query(`WITH ${authorityCte}, eligible AS (SELECT id FROM workflow_definitions WHERE id=$3 AND status='active' FOR SHARE), changed AS (UPDATE workflow_runs SET document=$5::jsonb,revision=revision+1,updated_at=now() WHERE id=$4::uuid AND document->>'status'='running' AND EXISTS(SELECT 1 FROM authority) AND EXISTS(SELECT 1 FROM eligible) RETURNING id), logged AS (INSERT INTO workflow_events(id,actor,action,workflow_id,run_id) SELECT $6::uuid,$1,'run.finished',$3,id FROM changed) SELECT * FROM changed`,[actor,'workflow.execute',w.id,runId,JSON.stringify(result),randomUUID()]);
  if(!saved.length)return send(200,{id:runId,status:'running',notice:'Receipt not committed because authority or workflow state changed. Review this run.'});
@@ -87,3 +83,5 @@ export default async function handler(req,res){
  throw fail('Not found.',404);
  }catch(e){return send(e.status|| (e.name==='ZodError'?400:503),{error:e.status?e.message:e.name==='ZodError'?'Check the workflow fields and step execution types.':'The workflow service is temporarily unavailable.'});}
 }
+}
+export default createHandler();
