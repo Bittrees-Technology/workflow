@@ -28,7 +28,11 @@ No role grants are activated by deployment. `raging.eth` resolved on 15 October 
 
 Connect that wallet and choose **Workflow authority → Prepare admin proposal**, or regenerate the saved proposal with `node --env-file=.env.local scripts/prepare-policy.mjs`. Review its `policy` document through TLD **Controller policies**, obtain the controller Safe threshold approval, execute and activate it. Existing policy entries are preserved; expired grants are not revived. Regenerate if the authority head changes.
 
-The proposal also defines Bittrees partner, per-project administrator and per-project role-viewer permission templates, without assigning those roles to anyone. Assignments require explicit grants in the controller-approved Roles policy. A project-role template ID is `workflow.role.<site>.<role-slug>`; its resource is `project:<site>:role:<lowercase-URL-encoded-label>`. The resource, rather than a display label or role ID alone, defines visibility.
+The proposal also bootstraps raging.eth as the sole full partner under a strict-majority council. After activation, use Roles → Partner decisions for assignments of Partner, Junior partner, Associate, and project administrator. Full partners alone vote; junior partners and associates do not. One of one initially suffices; adding a second full partner makes the next threshold two of two, and three partners require two approvals. Each vote needs the exact partner wallet signature. Project administrators manage only their approved project; partners receive ecosystem viewing without workflow execution authority.
+
+Council decisions are bound to the current signed policy, membership revision, and exact role change. Membership changes invalidate other pending proposals. The final full partner cannot be removed. The controller Safe retains ultimate policy authority, and its owners/threshold are unchanged. Only that Safe can grant global workflow administration. The raw signed policy remains immutable; server-side access derives bounded workflow grants from approved council assignments, capped by policy expiry and suspensions. Assignments remain until revoked while the controller policy is valid; renew before expiry. No deployment activates access.
+
+The proposal defines per-project role-viewer permission templates without assigning them. A project-role template ID is `workflow.role.<site>.<role-slug>`; its resource is `project:<site>:role:<lowercase-URL-encoded-label>`. The resource, rather than a display label or role ID alone, defines visibility.
 
 ## Workflow controls
 

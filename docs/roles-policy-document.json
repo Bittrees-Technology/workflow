@@ -1,0 +1,536 @@
+{
+  "version": 1,
+  "audience": "https://roles.bittrees.org",
+  "chainId": 1,
+  "scopes": [
+    {
+      "id": "workflow",
+      "domain": "workflow.bittrees.eth",
+      "mode": "roles-authoritative"
+    },
+    {
+      "id": "partnership",
+      "domain": "bittrees.eth",
+      "mode": "roles-authoritative"
+    }
+  ],
+  "roles": [
+    {
+      "id": "workflow.administrator",
+      "scope": "workflow",
+      "actions": [
+        "workflow.manage",
+        "workflow.execute",
+        "workflow.read"
+      ],
+      "authentication": "wallet"
+    },
+    {
+      "id": "bittrees.partner",
+      "scope": "workflow",
+      "actions": [
+        "workflow.ecosystem.read",
+        "workflow.roles.read"
+      ],
+      "authentication": "verified-identity"
+    },
+    {
+      "id": "bittrees.junior-partner",
+      "scope": "partnership",
+      "actions": [
+        "membership.read"
+      ],
+      "authentication": "verified-identity"
+    },
+    {
+      "id": "bittrees.associate",
+      "scope": "partnership",
+      "actions": [
+        "membership.read"
+      ],
+      "authentication": "verified-identity"
+    },
+    {
+      "id": "workflow.project.roles.administrator",
+      "scope": "workflow",
+      "actions": [
+        "workflow.project.read",
+        "workflow.project.manage",
+        "workflow.roles.read"
+      ],
+      "authentication": "verified-identity"
+    },
+    {
+      "id": "workflow.project.gov.administrator",
+      "scope": "workflow",
+      "actions": [
+        "workflow.project.read",
+        "workflow.project.manage",
+        "workflow.roles.read"
+      ],
+      "authentication": "verified-identity"
+    },
+    {
+      "id": "workflow.project.research.administrator",
+      "scope": "workflow",
+      "actions": [
+        "workflow.project.read",
+        "workflow.project.manage",
+        "workflow.roles.read"
+      ],
+      "authentication": "verified-identity"
+    },
+    {
+      "id": "workflow.project.capital.administrator",
+      "scope": "workflow",
+      "actions": [
+        "workflow.project.read",
+        "workflow.project.manage",
+        "workflow.roles.read"
+      ],
+      "authentication": "verified-identity"
+    },
+    {
+      "id": "workflow.project.crm.administrator",
+      "scope": "workflow",
+      "actions": [
+        "workflow.project.read",
+        "workflow.project.manage",
+        "workflow.roles.read"
+      ],
+      "authentication": "verified-identity"
+    },
+    {
+      "id": "workflow.project.autonote.administrator",
+      "scope": "workflow",
+      "actions": [
+        "workflow.project.read",
+        "workflow.project.manage",
+        "workflow.roles.read"
+      ],
+      "authentication": "verified-identity"
+    },
+    {
+      "id": "workflow.project.news.administrator",
+      "scope": "workflow",
+      "actions": [
+        "workflow.project.read",
+        "workflow.project.manage",
+        "workflow.roles.read"
+      ],
+      "authentication": "verified-identity"
+    },
+    {
+      "id": "workflow.project.insights.administrator",
+      "scope": "workflow",
+      "actions": [
+        "workflow.project.read",
+        "workflow.project.manage",
+        "workflow.roles.read"
+      ],
+      "authentication": "verified-identity"
+    },
+    {
+      "id": "workflow.project.mercado.administrator",
+      "scope": "workflow",
+      "actions": [
+        "workflow.project.read",
+        "workflow.project.manage",
+        "workflow.roles.read"
+      ],
+      "authentication": "verified-identity"
+    },
+    {
+      "id": "workflow.project.mcp.administrator",
+      "scope": "workflow",
+      "actions": [
+        "workflow.project.read",
+        "workflow.project.manage",
+        "workflow.roles.read"
+      ],
+      "authentication": "verified-identity"
+    },
+    {
+      "id": "workflow.project.ai.administrator",
+      "scope": "workflow",
+      "actions": [
+        "workflow.project.read",
+        "workflow.project.manage",
+        "workflow.roles.read"
+      ],
+      "authentication": "verified-identity"
+    },
+    {
+      "id": "workflow.project.tld.administrator",
+      "scope": "workflow",
+      "actions": [
+        "workflow.project.read",
+        "workflow.project.manage",
+        "workflow.roles.read"
+      ],
+      "authentication": "verified-identity"
+    },
+    {
+      "id": "workflow.project.mail.administrator",
+      "scope": "workflow",
+      "actions": [
+        "workflow.project.read",
+        "workflow.project.manage",
+        "workflow.roles.read"
+      ],
+      "authentication": "verified-identity"
+    },
+    {
+      "id": "workflow.role.roles.operations",
+      "scope": "workflow",
+      "actions": [
+        "workflow.role.read"
+      ],
+      "authentication": "verified-identity"
+    },
+    {
+      "id": "workflow.role.roles.administrator",
+      "scope": "workflow",
+      "actions": [
+        "workflow.role.read"
+      ],
+      "authentication": "verified-identity"
+    },
+    {
+      "id": "workflow.role.roles.controller",
+      "scope": "workflow",
+      "actions": [
+        "workflow.role.read"
+      ],
+      "authentication": "verified-identity"
+    },
+    {
+      "id": "workflow.role.roles.member",
+      "scope": "workflow",
+      "actions": [
+        "workflow.role.read"
+      ],
+      "authentication": "verified-identity"
+    },
+    {
+      "id": "workflow.role.gov.partner",
+      "scope": "workflow",
+      "actions": [
+        "workflow.role.read"
+      ],
+      "authentication": "verified-identity"
+    },
+    {
+      "id": "workflow.role.gov.associate",
+      "scope": "workflow",
+      "actions": [
+        "workflow.role.read"
+      ],
+      "authentication": "verified-identity"
+    },
+    {
+      "id": "workflow.role.gov.member",
+      "scope": "workflow",
+      "actions": [
+        "workflow.role.read"
+      ],
+      "authentication": "verified-identity"
+    },
+    {
+      "id": "workflow.role.research.researcher",
+      "scope": "workflow",
+      "actions": [
+        "workflow.role.read"
+      ],
+      "authentication": "verified-identity"
+    },
+    {
+      "id": "workflow.role.research.steward",
+      "scope": "workflow",
+      "actions": [
+        "workflow.role.read"
+      ],
+      "authentication": "verified-identity"
+    },
+    {
+      "id": "workflow.role.research.executive",
+      "scope": "workflow",
+      "actions": [
+        "workflow.role.read"
+      ],
+      "authentication": "verified-identity"
+    },
+    {
+      "id": "workflow.role.crm.owner",
+      "scope": "workflow",
+      "actions": [
+        "workflow.role.read"
+      ],
+      "authentication": "verified-identity"
+    },
+    {
+      "id": "workflow.role.crm.researcher",
+      "scope": "workflow",
+      "actions": [
+        "workflow.role.read"
+      ],
+      "authentication": "verified-identity"
+    },
+    {
+      "id": "workflow.role.crm.viewer",
+      "scope": "workflow",
+      "actions": [
+        "workflow.role.read"
+      ],
+      "authentication": "verified-identity"
+    },
+    {
+      "id": "workflow.role.crm.operations",
+      "scope": "workflow",
+      "actions": [
+        "workflow.role.read"
+      ],
+      "authentication": "verified-identity"
+    },
+    {
+      "id": "workflow.role.autonote.owner",
+      "scope": "workflow",
+      "actions": [
+        "workflow.role.read"
+      ],
+      "authentication": "verified-identity"
+    },
+    {
+      "id": "workflow.role.autonote.editor",
+      "scope": "workflow",
+      "actions": [
+        "workflow.role.read"
+      ],
+      "authentication": "verified-identity"
+    },
+    {
+      "id": "workflow.role.autonote.viewer",
+      "scope": "workflow",
+      "actions": [
+        "workflow.role.read"
+      ],
+      "authentication": "verified-identity"
+    },
+    {
+      "id": "workflow.role.news.editor",
+      "scope": "workflow",
+      "actions": [
+        "workflow.role.read"
+      ],
+      "authentication": "verified-identity"
+    },
+    {
+      "id": "workflow.role.news.administrator",
+      "scope": "workflow",
+      "actions": [
+        "workflow.role.read"
+      ],
+      "authentication": "verified-identity"
+    },
+    {
+      "id": "workflow.role.news.operations",
+      "scope": "workflow",
+      "actions": [
+        "workflow.role.read"
+      ],
+      "authentication": "verified-identity"
+    },
+    {
+      "id": "workflow.role.insights.administrator",
+      "scope": "workflow",
+      "actions": [
+        "workflow.role.read"
+      ],
+      "authentication": "verified-identity"
+    },
+    {
+      "id": "workflow.role.insights.viewer",
+      "scope": "workflow",
+      "actions": [
+        "workflow.role.read"
+      ],
+      "authentication": "verified-identity"
+    },
+    {
+      "id": "workflow.role.insights.operations",
+      "scope": "workflow",
+      "actions": [
+        "workflow.role.read"
+      ],
+      "authentication": "verified-identity"
+    },
+    {
+      "id": "workflow.role.mercado.operations",
+      "scope": "workflow",
+      "actions": [
+        "workflow.role.read"
+      ],
+      "authentication": "verified-identity"
+    },
+    {
+      "id": "workflow.role.mercado.vendor",
+      "scope": "workflow",
+      "actions": [
+        "workflow.role.read"
+      ],
+      "authentication": "verified-identity"
+    },
+    {
+      "id": "workflow.role.mercado.reviewer",
+      "scope": "workflow",
+      "actions": [
+        "workflow.role.read"
+      ],
+      "authentication": "verified-identity"
+    },
+    {
+      "id": "workflow.role.capital.administrator",
+      "scope": "workflow",
+      "actions": [
+        "workflow.role.read"
+      ],
+      "authentication": "verified-identity"
+    },
+    {
+      "id": "workflow.role.capital.controller",
+      "scope": "workflow",
+      "actions": [
+        "workflow.role.read"
+      ],
+      "authentication": "verified-identity"
+    },
+    {
+      "id": "workflow.role.capital.operations",
+      "scope": "workflow",
+      "actions": [
+        "workflow.role.read"
+      ],
+      "authentication": "verified-identity"
+    },
+    {
+      "id": "workflow.role.mcp.member",
+      "scope": "workflow",
+      "actions": [
+        "workflow.role.read"
+      ],
+      "authentication": "verified-identity"
+    },
+    {
+      "id": "workflow.role.mcp.administrator",
+      "scope": "workflow",
+      "actions": [
+        "workflow.role.read"
+      ],
+      "authentication": "verified-identity"
+    },
+    {
+      "id": "workflow.role.mcp.operator",
+      "scope": "workflow",
+      "actions": [
+        "workflow.role.read"
+      ],
+      "authentication": "verified-identity"
+    },
+    {
+      "id": "workflow.role.tld.controller",
+      "scope": "workflow",
+      "actions": [
+        "workflow.role.read"
+      ],
+      "authentication": "verified-identity"
+    },
+    {
+      "id": "workflow.role.tld.operations",
+      "scope": "workflow",
+      "actions": [
+        "workflow.role.read"
+      ],
+      "authentication": "verified-identity"
+    },
+    {
+      "id": "workflow.role.mail.applicant",
+      "scope": "workflow",
+      "actions": [
+        "workflow.role.read"
+      ],
+      "authentication": "verified-identity"
+    },
+    {
+      "id": "workflow.role.mail.mail.administrator",
+      "scope": "workflow",
+      "actions": [
+        "workflow.role.read"
+      ],
+      "authentication": "verified-identity"
+    },
+    {
+      "id": "workflow.role.mail.controller",
+      "scope": "workflow",
+      "actions": [
+        "workflow.role.read"
+      ],
+      "authentication": "verified-identity"
+    },
+    {
+      "id": "workflow.role.mail.mailbox.user",
+      "scope": "workflow",
+      "actions": [
+        "workflow.role.read"
+      ],
+      "authentication": "verified-identity"
+    },
+    {
+      "id": "workflow.role.mail.operations",
+      "scope": "workflow",
+      "actions": [
+        "workflow.role.read"
+      ],
+      "authentication": "verified-identity"
+    }
+  ],
+  "grants": [
+    {
+      "id": "workflow-raging-admin",
+      "principal": "0xe5350d96fc3161bf5c385843ec5ee24e8b465b2f",
+      "role": "workflow.administrator",
+      "resources": [
+        "registry"
+      ],
+      "expiresAt": "2026-11-14T16:25:56.978Z"
+    }
+  ],
+  "suspensions": [],
+  "revision": 1,
+  "previousDigest": null,
+  "issuedAt": "2026-10-15T16:25:56.978Z",
+  "expiresAt": "2026-11-14T16:25:56.978Z",
+  "nonce": "369cfea1730dcd29e819b4a1c3b44a8fa202c460550e52a9e549fb5574016c01",
+  "partnership": {
+    "version": 1,
+    "id": "5c3a70a8-b8bd-4697-8880-00930d2afbbf",
+    "rule": "strict-majority",
+    "initialPartners": [
+      "0xe5350d96fc3161bf5c385843ec5ee24e8b465b2f"
+    ],
+    "projects": [
+      "roles",
+      "gov",
+      "research",
+      "capital",
+      "crm",
+      "autonote",
+      "news",
+      "insights",
+      "mercado",
+      "mcp",
+      "ai",
+      "tld",
+      "mail"
+    ]
+  }
+}
