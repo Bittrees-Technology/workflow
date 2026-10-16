@@ -18,3 +18,11 @@ test('CRM project workflows track toggles and current source connection, owner m
  for(const change of ["UPDATE dataset_connections SET token_hash='rotated'","UPDATE members SET role='editor'","UPDATE records SET archived_at=now()","UPDATE dataset_project_permissions SET expires_at=now()-interval '1 minute'"]){await db.exec(change);assert.ok((await read()).every(r=>r.status==='paused'));await db.exec("UPDATE dataset_connections SET token_hash='private-token-hash';UPDATE members SET role='owner';UPDATE records SET archived_at=NULL;UPDATE dataset_project_permissions SET expires_at=now()+interval '1 day'");}
  }finally{await db.close();}
 });
+
+test('local qualification jobs remain owner-only source-managed processes with their current stopped state',async()=>{
+ const db=new PGlite();try{await db.exec(load('001-registry.sql'));await db.exec(`CREATE TABLE workflow_authorities(id uuid,wallet_address text,revoked_at timestamptz,paused_at timestamptz,require_wallet boolean,signed_at timestamptz,approval_expires_at timestamptz,created_at timestamptz,last_seen_at timestamptz);CREATE TABLE workflow_local_catalogue(authority_id uuid,template_id uuid,kind text,state text,removed_at timestamptz,revision bigint,updated_at timestamptz,progress jsonb);`);await db.exec(load('ai.sql'));
+ const id='11111111-1111-4111-a111-111111111111',job='22222222-2222-4222-a222-222222222222',owner='0x'+'1'.repeat(40);
+ await db.query('INSERT INTO workflow_authorities(id,wallet_address,require_wallet,created_at,last_seen_at) VALUES($1,$2,false,now(),now())',[id,owner]);await db.query("INSERT INTO workflow_local_catalogue VALUES($1,$2,'investor-qualification','complete',NULL,1,now(),NULL)",[id,job]);
+ const rows=(await db.query('SELECT document FROM workflow_sync.catalogue($1::text[])',[[owner]])).rows;const row=rows.find(r=>r.document.sourceId.endsWith(job)).document;assert.equal(row.definition.name,'Local AI investor qualification');assert.equal(row.definition.steps.length,4);assert.equal(row.status,'paused');assert.equal(normalizeSource('ai',row,{subjects:['other@example.org']}),null);assert.ok(normalizeSource('ai',row,{subjects:[owner]}));
+ }finally{await db.close();}
+});
