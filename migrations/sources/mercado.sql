@@ -1,0 +1,5 @@
+-- Source-owned, bounded process metadata only. Never select payloads or credentials.
+CREATE OR REPLACE VIEW workflow_sync.metadata AS
+SELECT id source_id,document,status,revision,updated_at,visibility,owners,NULL::timestamptz last_seen_at FROM workflow_sync.definitions
+UNION ALL
+SELECT 'notification:'||kind,'{"name":"Operations notification","description":"An operations rule maintained in Mercado. Recipient and customer details remain private.","site":"mercado","kind":"automated","roles":["Operations"],"control":"source","steps":[{"title":"Receive source event","description":"Match the source event to the current enabled rule.","role":"Operations","mode":"automated"},{"title":"Queue notification","description":"Deduplicate and queue a bounded operations notification.","role":"Operations","mode":"automated"},{"title":"Deliver or hold","description":"Retry safely or hold for operations review.","role":"Operations","mode":"automated"}]}'::jsonb,CASE WHEN enabled THEN 'active' ELSE 'paused' END,(1+extract(epoch from updated_at)*1000)::bigint,updated_at,'project',ARRAY[]::text[],NULL::timestamptz FROM marcada.workflow_rules;

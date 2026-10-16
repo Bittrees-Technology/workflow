@@ -1,8 +1,9 @@
+import {readSources} from '../lib/sync/read.mjs';
 import {triggerAuthorized,receiveBriefing} from '../lib/news-trigger.mjs';
 import {createSsoClient,nodeRequest,nodeResponse,suppressSso} from '../shared/sso/client.mjs';
 import {rolesHealthResult} from '../lib/roles-health.mjs';
 import {accessSnapshot,identityContext,canViewWorkflow,canExecute,canReadRun,canManageProject,ecosystemView,projectRoleViews,projectResource} from '../lib/access.mjs';
-import {sites} from '../lib/sites.mjs';
+import {sites,validProjectId} from '../lib/sites.mjs';
 import {workflowProposal} from '../lib/proposal.mjs';
 import {neon} from '@neondatabase/serverless';
 import {createHash,randomBytes,randomUUID,randomInt,timingSafeEqual} from 'node:crypto';
@@ -13,7 +14,7 @@ const hash=v=>createHash('sha256').update(v).digest('hex'),origin=()=>process.en
 const cookie=(req,name)=>String(req.headers.cookie||'').split(';').map(x=>x.trim()).find(x=>x.startsWith(name+'='))?.slice(name.length+1)||'';
 const setCookie=(res,name,value,age)=>res.setHeader('Set-Cookie',`${name}=${value}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${age}`);
 const uuid=v=>typeof v==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(v);
-export function createHandler({connect=()=>neon(process.env.DATABASE_URL),connectAuthority=()=>process.env.ROLES_DATABASE_URL?neon(process.env.ROLES_DATABASE_URL):null,fetcher=fetch}={}){return async function handler(req,res){
+export function createHandler({connect=()=>neon(process.env.DATABASE_URL),connectAuthority=()=>process.env.ROLES_DATABASE_URL?neon(process.env.ROLES_DATABASE_URL):null,fetcher=fetch,sources=readSources}={}){return async function handler(req,res){
  res.setHeader('Cache-Control','no-store');res.setHeader('X-Robots-Tag','noindex');
  const send=(status,body)=>res.status(status).json(body);
  try{
@@ -74,11 +75,14 @@ export function createHandler({connect=()=>neon(process.env.DATABASE_URL),connec
  if(!actor){if(route==='me'&&req.method==='GET')return send(200,{identity:null});throw fail('Sign in with Ethereum or email to continue.',401);}
  if(route==='auth/logout'&&req.method==='POST'){await sql`DELETE FROM workflow_sessions WHERE hash=${hash(cookie(req,'__Host-workflow'))}`;setCookie(res,'__Host-workflow','',0);suppressSso(res,origin());return send(200,{ok:true});}
  const {policy:p,context}=await accessSnapshot(sql,actor,{authoritySql});
- const items=await definitions(sql,true);
+ const stored=await definitions(sql,true);
+ const synced=await sources(context);
+ const items=[...stored,...synced.workflows];
  const visible=items.filter(w=>w.status!=='removed'&&canViewWorkflow(p,context,w));
- const managedProjects=sites.filter(site=>canManageProject(p,context,site));
+ const projects=[...new Set([...sites,...items.map(w=>w.site),...(p?.grants||[]).flatMap(g=>(g.resources||[]).filter(r=>/^project:[a-z][a-z0-9-]{0,62}$/.test(r)).map(r=>r.slice(8)))])].filter(validProjectId);
+ const managedProjects=projects.filter(site=>canManageProject(p,context,site));
  if(route==='me'&&req.method==='GET')return send(200,{identity:actor,canPrepareProposal:[RAGING,ROOT].includes(actor)||admin(p,context),admin:admin(p,context),ecosystemView:ecosystemView(p,context),managedProjects,permissions:visible.filter(w=>canExecute(p,context,w)).map(w=>w.id),canReadRuns:items.some(w=>canViewWorkflow(p,context,w)&&canReadRun(p,context,w)),authority:'https://roles.bittrees.org',policyActive:Boolean(p&&Date.parse(p.expiresAt)>Date.now()),workflowAuthorityActive:Boolean(p?.scopes.some(s=>s.id==='workflow'&&s.mode==='roles-authoritative')&&Date.parse(p.expiresAt)>Date.now()),requestedAdmin:{name:'raging.eth',address:RAGING,status:admin(p,identityContext(RAGING))?'active':'controller-approval-required'}});
- if(route==='catalogue'&&req.method==='GET')return send(200,{workflows:visible,projectRoles:projectRoleViews(p,context,items.filter(w=>w.status!=='removed')),authority:'https://roles.bittrees.org',coverage:'Only workflows allowed by your current Roles grants. Source execution history is connected separately.'});
+ if(route==='catalogue'&&req.method==='GET')return send(200,{workflows:visible,projectRoles:projectRoleViews(p,context,visible),authority:'https://roles.bittrees.org',sources:synced.sources,coverage:'Source workflow metadata updates on refresh. Private content and execution approvals stay in the source app.'});
  if(route==='authority/proposal'&&req.method==='POST'){
  if(![RAGING,ROOT].includes(actor)&&!admin(p,context))throw fail('Only the requested administrator or current administrator can prepare this proposal.',403);
  const [head]=await sql`SELECT h.revision,h.digest,p.document FROM roles_authority_head h LEFT JOIN roles_authority_policies p ON p.digest=h.digest WHERE h.singleton=true`;if(!head)throw fail('Roles authority is unavailable.',503);
