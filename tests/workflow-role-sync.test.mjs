@@ -19,3 +19,13 @@ test('expired and suspended assignments disappear from counts; labels alone neve
  }
 });
 test('signed-out and unassigned identities cannot inspect project roles',()=>{assert.deepEqual(projectRoleViews(fixture(),identityContext(null),[],now),[]);assert.deepEqual(projectRoleViews(fixture(),identityContext('0x'+'3'.repeat(40)),[],now),[]);});
+
+test('one project role links multiple workflows without creating execution authority or crossing projects',async()=>{
+ const {canViewWorkflow,canExecute,roleResource}=await import('../lib/access.mjs');
+ const p=fixture();p.grants=p.grants.filter(g=>g.principal!==staff);p.roles.push(role('reviewer',['workflow.role.read']));p.grants.push(grant('reviewer',staff,'reviewer',[roleResource('roles','Reviewer')]));
+ const workflows=[{id:'one',name:'First review',site:'roles',roles:['Reviewer'],kind:'human'},{id:'two',name:'Second review',site:'roles',roles:['reviewer'],kind:'automated'},{id:'three',name:'Other project',site:'crm',roles:['Reviewer']}];
+ const before=JSON.stringify(p),view=projectRoleViews(p,identityContext(viewer),workflows,now).find(v=>v.project==='roles');
+ assert.equal(view.roles.length,1);assert.equal(view.roles[0].workflowCount,2);assert.deepEqual(view.roles[0].workflows.map(w=>w.id),['one','two']);
+ assert(canViewWorkflow(p,identityContext(staff),workflows[0]));assert(canViewWorkflow(p,identityContext(staff),workflows[1]));assert(!canViewWorkflow(p,identityContext(staff),workflows[2]));
+ assert(workflows.every(w=>!canExecute(p,identityContext(staff),w)));assert.equal(JSON.stringify(p),before);
+});
