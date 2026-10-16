@@ -1,0 +1,52 @@
+import test from 'node:test';import assert from 'node:assert/strict';import {PGlite} from '@electric-sql/pglite';import {readFileSync} from 'node:fs';import {createHash,randomUUID} from 'node:crypto';import {createHandler} from '../api/index.mjs';import {roleResource,identityContext,canViewWorkflow,canManageProject,projectRoleViews} from '../lib/access.mjs';
+process.env.DATABASE_URL='postgres://isolated-test';process.env.APP_ORIGIN='https://workflow.bittrees.org';process.env.RESEND_API_KEY='synthetic-email-key';process.env.MAIL_FROM='Workflows <workflow@example.org>';
+const db=new PGlite();await db.exec(`CREATE TABLE roles_identity_links(identity text PRIMARY KEY,profile_id uuid NOT NULL);CREATE TABLE roles_authority_head(singleton boolean PRIMARY KEY,revision integer,digest text);CREATE TABLE roles_authority_policies(digest text PRIMARY KEY,document jsonb);`);await db.exec(readFileSync(new URL('../schema.sql',import.meta.url),'utf8'));await db.exec(readFileSync(new URL('../sql/partnership-contract.sql',import.meta.url),'utf8'));
+const sql=async(parts,...values)=>{let q=parts[0];values.forEach((v,i)=>q+='$'+(i+1)+parts[i+1]);return (await db.query(q,values)).rows;};sql.query=async(q,values)=>(await db.query(q,values)).rows;
+const hash=v=>createHash('sha256').update(v).digest('hex'),wallet='0x'+'a'.repeat(40),member='0x'+'b'.repeat(40),unrelated='0x'+'c'.repeat(40),profile=randomUUID(),adminProfile=randomUUID(),partner='0x'+'d'.repeat(40),project='project-admin@example.org',linked='member@example.org',adminEmail='admin@example.org';
+const role=(id,actions,authentication='verified-identity')=>({id,scope:'workflow',actions,authentication});const grant=(id,principal,role,resources)=>({id,principal,role,resources,expiresAt:new Date(Date.now()+500000).toISOString()});
+const policy={expiresAt:new Date(Date.now()+600000).toISOString(),scopes:[{id:'workflow',mode:'roles-authoritative'}],roles:[role('workflow.administrator',['workflow.manage'],'wallet'),role('bittrees.partner',['workflow.ecosystem.read','workflow.roles.read']),role('workflow.project.crm.administrator',['workflow.project.read','workflow.project.manage','workflow.roles.read']),role('workflow.role.crm.researcher',['workflow.role.read'])],grants:[grant('admin',wallet,'workflow.administrator',['registry']),grant('partner',partner,'bittrees.partner',['ecosystem']),grant('project',project,'workflow.project.crm.administrator',['project:crm']),grant('member',member,'workflow.role.crm.researcher',[roleResource('crm','Researcher')])],suspensions:[]};
+await db.query("INSERT INTO roles_bgov_balances VALUES($1,420,100,$2,now(),now()+interval '30 seconds')",[partner,'0x'+'1'.repeat(64)]);
+await db.query('INSERT INTO roles_authority_policies VALUES($1,$2)',['p1',policy]);await db.exec("INSERT INTO roles_authority_head VALUES(true,1,'p1')");
+for(const [identity,profileId] of [[member,profile],[linked,profile],[wallet,adminProfile],[adminEmail,adminProfile]])await db.query('INSERT INTO roles_identity_links VALUES($1,$2)',[identity,profileId]);
+for(const identity of [wallet,member,unrelated,partner,project,linked,adminEmail])await db.query("INSERT INTO workflow_sessions VALUES($1,$2,now()+interval '1 hour')",[hash(identity),identity]);
+const def=(id,site,roles)=>({id,name:id+' private process',site,roles,kind:'human',control:'hub',description:'Private test-only process description.',steps:[{title:'Private process step',role:roles[0],description:'Private synthetic instructions.',mode:'human'}]});
+const defs=[def('crm-owner-only','crm',['Owner']),def('crm-research-only','crm',['Researcher']),def('research-other-project','research',['Researcher'])];for(const w of defs)await db.query('INSERT INTO workflow_definitions(id,document) VALUES($1,$2)',[w.id,w]);
+for(const w of defs)await db.query('INSERT INTO workflow_runs(id,workflow_id,actor,operation_id,document) VALUES($1,$2,$3,$4,$5)',[randomUUID(),w.id,wallet,randomUUID(),{status:'completed',name:w.name,steps:w.steps}]);
+
+let sourceReads=0,sourceFailure=false;
+const handler=createHandler({connect:()=>sql,sources:async()=>{sourceReads++;if(sourceFailure)throw Error("Source unavailable");return {workflows:[],sources:[]};}});
+async function call(identity,path){let status,data;const res={setHeader(){},status(n){status=n;return this;},json(v){data=v;}};await handler({url:'/api/'+path,method:'GET',headers:{cookie:identity?'__Host-workflow='+identity:''}},res);return {status,data};}
+test('combined refresh reads sources once rather than three times and matches permitted responses',async()=>{
+ sourceReads=0;
+ const me=await call(project,'me'),catalogue=await call(project,'catalogue'),runs=await call(project,'runs');
+ assert.equal(sourceReads,3);
+ sourceReads=0;const result=await call(project,'workspace');assert.equal(result.status,200);assert.equal(sourceReads,1);
+ assert.deepEqual(result.data,{me:me.data,...catalogue.data,...runs.data});
+ assert.ok(result.data.runs.every(r=>r.workflowId.startsWith('crm-')));
+ assert.ok(!JSON.stringify(result.data).includes('research-other-project'));
+});
+test('anonymous workspace has no private metadata and never reads sources',async()=>{
+ sourceReads=0;const r=await call(null,'workspace');assert.equal(r.status,200);assert.equal(sourceReads,0);
+ assert.deepEqual(r.data,{me:{identity:null},workflows:[],sources:[],projectRoles:[],runs:[]});
+});
+test('each refresh rechecks authority; revoked access clears workflows and run history',async()=>{
+ assert.equal((await call(project,'workspace')).data.runs.length,2);
+ await db.query('UPDATE roles_authority_policies SET document=$1',[{...policy,suspensions:[{principal:project,scope:'workflow'}]}]);
+ const r=await call(project,'workspace');assert.equal(r.data.me.canReadRuns,false);assert.deepEqual(r.data.runs,[]);assert.deepEqual(r.data.workflows,[]);
+ await db.query('UPDATE roles_authority_policies SET document=$1',[policy]);
+});
+test('unrelated accounts and viewing-only members do not receive private receipts',async()=>{
+ const outsider=await call(unrelated,'workspace');assert.deepEqual(outsider.data.workflows,[]);assert.deepEqual(outsider.data.runs,[]);
+ const r=await call(member,'workspace');assert.deepEqual(r.data.workflows.map(w=>w.id),['crm-research-only']);assert.deepEqual(r.data.runs,[]);
+});
+test('next refresh returns current job state rather than caching previous receipts',async()=>{
+ await db.query("UPDATE workflow_runs SET document=jsonb_set(document,'{status}','\"running\"') WHERE workflow_id=$1",['crm-owner-only']);
+ assert.equal((await call(project,'workspace')).data.runs.find(r=>r.workflowId==='crm-owner-only').status,'running');
+ await db.query("UPDATE workflow_runs SET document=jsonb_set(document,'{status}','\"completed\"') WHERE workflow_id=$1",['crm-owner-only']);
+ assert.equal((await call(project,'workspace')).data.runs.find(r=>r.workflowId==='crm-owner-only').status,'completed');
+});
+
+test('unavailable sources never return a cached private workspace',async()=>{
+ assert.equal((await call(project,'workspace')).status,200);
+ sourceFailure=true;const r=await call(project,'workspace');assert.equal(r.status,503);assert.equal(r.data.workflows,undefined);sourceFailure=false;
+});
