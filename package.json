@@ -1,1 +1,29 @@
-{"name":"bittrees-workflow","version":"0.1.0","private":true,"type":"module","engines":{"node":">=22"},"scripts":{"dev":"node scripts/dev.mjs","build":"vite build","test":"node --test tests/*.test.mjs","db:migrate":"node scripts/migrate.mjs"},"dependencies":{"@neondatabase/serverless":"^1.0.2","react":"^19.1.1","react-dom":"^19.1.1","lucide-react":"^0.468.0","viem":"^2.37.0","zod":"^4.0.0"},"devDependencies":{"vite":"^7.1.2","@electric-sql/pglite":"^0.5.8","@playwright/test":"1.63.0"}}
+{
+  "name": "bittrees-workflow",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "build": "vite build",
+    "test": "node --test tests/*.test.mjs",
+    "db:migrate": "node scripts/migrate.mjs",
+    "prebuild": "node scripts/emit-mcp-manifest.mjs"
+  },
+  "dependencies": {
+    "@neondatabase/serverless": "^1.0.2",
+    "react": "^19.1.1",
+    "react-dom": "^19.1.1",
+    "lucide-react": "^0.468.0",
+    "viem": "^2.37.0",
+    "zod": "^4.0.0"
+  },
+  "devDependencies": {
+    "vite": "^7.1.2",
+    "@electric-sql/pglite": "^0.5.8",
+    "@playwright/test": "1.63.0"
+  }
+}
