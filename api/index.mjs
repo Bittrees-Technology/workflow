@@ -1,3 +1,4 @@
+import {calendarFeed} from '../lib/calendar.mjs';
 import {readSources} from '../lib/sync/read.mjs';
 import {triggerAuthorized,receiveBriefing} from '../lib/news-trigger.mjs';
 import {createSsoClient,nodeRequest,nodeResponse,suppressSso} from '../shared/sso/client.mjs';
@@ -20,6 +21,7 @@ export function createHandler({connect=()=>neon(process.env.DATABASE_URL),connec
  try{
  const route=new URL(req.url,origin()).pathname.replace(/^\/api\/?/,'');
  if(route==='shared-roles-health'&&req.method==='GET')return send(200,{protocol:'bittrees-roles-ecosystem-v1',project:'workflow',configured:!!process.env.ROLES_ECOSYSTEM_REQUEST_PRIVATE_KEY&&!!process.env.ROLES_ECOSYSTEM_DECISION_PUBLIC_KEY});
+ if(route==='calendar'&&req.method==='POST')return send(200,await calendarFeed(req,connect(),connectAuthority()));
  if(route.startsWith('sso/')){
  const env=process.env,appOrigin=origin();
  const client=createSsoClient({clientId:'workflow',origin:appOrigin,issuer:env.BITTREES_SSO_ISSUER||'https://roles.bittrees.org',secret:env.BITTREES_SSO_CLIENT_SECRET,enabled:env.BITTREES_SSO_ENABLED==='1',adapter:{
