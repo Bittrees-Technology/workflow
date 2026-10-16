@@ -1,0 +1,1 @@
+{"name":"@bittrees/workflow-sync","version":"1.0.0","private":true,"type":"module","exports":{"./register":"./register.mjs","./contract":"./contract.mjs","./feed":"./feed.mjs"},"dependencies":{"zod":"^4.0.0"}}
