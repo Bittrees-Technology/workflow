@@ -24,3 +24,5 @@ Unreachable or invalid sources are explicitly marked unavailable and their priva
 5. Test additions, edits, pause/removal, revoked ownership, other-wallet denial, stale source detection and zero execution/permission side effects before activation.
 
 Do not publish task prompts, files, credentials, personal content or run payloads as definitions. The registry helper is a server-side building block, never a public unguarded endpoint. Local AI uses opaque IDs because its existing privacy contract keeps even template names on-device.
+
+Local investor research reports owner-only numeric progress: this run's saves/target, pages processed/queued, failures/skips, and separately measured total research and confirmed CRM people. Dataset totals include other runs/manual additions and are not investment qualification. Measurement and last-device-seen timestamps identify stale progress; an offline device never implies a finished run. Source extensions and total-target stop conditions remain in the Mac app. No names, source URLs, briefs or results enter this telemetry.

@@ -28,3 +28,12 @@ test('signed-out readers never reach a source; authenticated readers pass verifi
  assert.deepEqual(await readSources(null,{connections}),{workflows:[],sources:[]});assert.equal(calls,0);
  assert.equal((await readSources(context,{connections})).workflows.length,1);
 });
+
+test('numeric research progress remains owner-only and never accepts private content',()=>{
+ const progress={peopleSaved:4,target:74,datasetPeople:130,datasetTarget:200,crmPeople:126,pagesProcessed:64,queued:18,failures:14,skipped:153,measuredAt:'2026-10-16T17:00:00.000Z'};
+ const record={sourceId:'local:test',definition:{name:'Local research',description:'A private local research workflow.',site:'ai',kind:'automated',roles:['Owner'],control:'source',steps:[{title:'Research',description:'Read approved public sources.',role:'Owner',mode:'automated'}],progress},status:'active',revision:1,updatedAt:null,visibility:'owner',owners:['owner@example.org']};
+ assert.deepEqual(normalizeSource('ai',record,{subjects:['owner@example.org']}).progress,progress);
+ assert.equal(normalizeSource('ai',record,{subjects:['other@example.org']}),null);
+ assert.throws(()=>normalizeSource('ai',{...record,visibility:'project',owners:[]},{subjects:[]}));
+ assert.throws(()=>normalizeSource('ai',{...record,definition:{...record.definition,progress:{...progress,names:['private']}}},{subjects:['owner@example.org']}));
+});
