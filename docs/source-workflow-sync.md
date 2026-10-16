@@ -4,7 +4,7 @@ The hub reads current process metadata from source-owned catalogues on each sign
 
 ## Current adapters
 
-- AI: paired workflow delegations, plus saved local workflow/template IDs after the paired companion publishes its index. Unpaired devices are excluded. Revocation, pause and approval expiry are reflected by the source. Last-seen time identifies offline devices.
+- AI: paired workflow delegations, investor discovery and qualification jobs, CRM task jobs, plus saved local workflow/template IDs after the paired companion publishes its index. Unpaired devices are excluded. Revocation, pause and approval expiry are reflected by the source. Last-seen time identifies offline devices.
 - CRM: standing lead-research workflows and project-scoped automatic additions/task-work settings, restricted to the owner's currently verified identities.
 - Mercado: operations-notification rule status, excluding recipients and customer content.
 - MCP: public-context automations share only generic project process metadata; owner labels, rule configuration, credentials and history remain at the source. Private/template automations require an owner identity recognized by the source; arbitrary workspace-key labels are never inferred as people.
