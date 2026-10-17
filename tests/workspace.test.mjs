@@ -15,7 +15,7 @@ for(const w of defs)await db.query('INSERT INTO workflow_runs(id,workflow_id,act
 
 let sourceReads=0,sourceFailure=false;
 const handler=createHandler({connect:()=>sql,sources:async()=>{sourceReads++;if(sourceFailure)throw Error("Source unavailable");return {workflows:[],sources:[]};}});
-async function call(identity,path){let status,data;const res={setHeader(){},status(n){status=n;return this;},json(v){data=v;}};await handler({url:'/api/'+path,method:'GET',headers:{cookie:identity?'__Host-workflow='+identity:''}},res);return {status,data};}
+async function call(identity,path,method='GET'){let status,data;const res={setHeader(){},status(n){status=n;return this;},json(v){data=v;}};await handler({url:'/api/'+path,method,body:{},headers:{origin:'https://workflow.bittrees.org',cookie:identity?'__Host-workflow='+identity:''}},res);return {status,data};}
 test('combined refresh reads sources once rather than three times and matches permitted responses',async()=>{
  sourceReads=0;
  const me=await call(project,'me'),catalogue=await call(project,'catalogue'),runs=await call(project,'runs');
@@ -49,4 +49,11 @@ test('next refresh returns current job state rather than caching previous receip
 test('unavailable sources never return a cached private workspace',async()=>{
  assert.equal((await call(project,'workspace')).status,200);
  sourceFailure=true;const r=await call(project,'workspace');assert.equal(r.status,503);assert.equal(r.data.workflows,undefined);sourceFailure=false;
+});
+
+test('former setup administrator cannot prepare a policy without a current role',async()=>{
+ const former='0xe5350d96fc3161bf5c385843ec5ee24e8b465b2f';
+ await db.query("INSERT INTO workflow_sessions VALUES($1,$2,now()+interval '1 hour')",[hash(former),former]);
+ assert.equal((await call(former,'authority/proposal','POST')).status,403);
+ assert.equal((await call(former,'me')).data.canPrepareProposal,false);
 });
