@@ -19,4 +19,10 @@ test('council grants agree across read and write guards and revoke without chang
  ledger.members[1].status='revoked';await db.query('UPDATE roles_partnership_councils SET document=$1,revision=revision+1',[ledger]);assert.equal((await guarded(projectAdmin,'workflow.manage','project:crm')).rows.length,0);
  assert.deepEqual((await db.query('SELECT document FROM roles_authority_policies')).rows[0].document,root);
 });
+test('explicit mode denies inherited grants in SQL writes while preserving explicit scoped access',async()=>{
+ const isolated={...structuredClone(p),workflowMembershipMode:'explicit-grants',grants:[{...p.grants[0],id:'council.legacy'}]};
+ await db.query('UPDATE roles_authority_policies SET document=$1',[isolated]);assert.equal((await guarded()).rows.length,0);
+ isolated.grants[0].id='explicit-controller-approved';await db.query('UPDATE roles_authority_policies SET document=$1',[isolated]);assert.equal((await guarded()).rows.length,1);
+ isolated.grants=[];await db.query('UPDATE roles_authority_policies SET document=$1',[isolated]);assert.equal((await guarded()).rows.length,0);
+});
 test.after(async()=>db.close());
