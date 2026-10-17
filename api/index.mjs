@@ -4,14 +4,14 @@ import {readSources} from '../lib/sync/read.mjs';
 import {triggerAuthorized,receiveBriefing} from '../lib/news-trigger.mjs';
 import {createSsoClient,nodeRequest,nodeResponse,suppressSso} from '../shared/sso/client.mjs';
 import {rolesHealthResult} from '../lib/roles-health.mjs';
-import {accessSnapshot,identityContext,canViewWorkflow,canExecute,canReadRun,canManageProject,ecosystemView,projectRoleViews,projectResource} from '../lib/access.mjs';
+import {accessSnapshot,canViewWorkflow,canExecute,canReadRun,canManageProject,ecosystemView,projectRoleViews,projectResource} from '../lib/access.mjs';
 import {sites,validProjectId} from '../lib/sites.mjs';
 import {workflowProposal} from '../lib/proposal.mjs';
 import {neon} from '@neondatabase/serverless';
 import {createHash,randomBytes,randomUUID,randomInt,timingSafeEqual} from 'node:crypto';
 import {createPublicClient,http} from 'viem';import {mainnet} from 'viem/chains';import {parseSiweMessage} from 'viem/siwe';
 import {definition,advance,fail,admin,allowed} from '../lib/model.mjs';import {authorityCte,currentPolicy,definitions} from '../lib/storage.mjs';
-const ROOT='0x1b6c450fadb7c77191f152473fc2f79dc515fa77',RAGING='0xe5350d96fc3161bf5c385843ec5ee24e8b465b2f';
+const ROOT='0x1b6c450fadb7c77191f152473fc2f79dc515fa77';
 const hash=v=>createHash('sha256').update(v).digest('hex'),origin=()=>process.env.APP_ORIGIN||'https://workflow.bittrees.org';
 const cookie=(req,name)=>String(req.headers.cookie||'').split(';').map(x=>x.trim()).find(x=>x.startsWith(name+'='))?.slice(name.length+1)||'';
 const setCookie=(res,name,value,age)=>res.setHeader('Set-Cookie',`${name}=${value}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${age}`);
@@ -91,7 +91,7 @@ export function createHandler({connect=()=>neon(process.env.DATABASE_URL),connec
  const visible=items.filter(w=>w.status!=='removed'&&canViewWorkflow(p,context,w));
  const projects=[...new Set([...sites,...items.map(w=>w.site),...(p?.grants||[]).flatMap(g=>(g.resources||[]).filter(r=>/^project:[a-z][a-z0-9-]{0,62}$/.test(r)).map(r=>r.slice(8)))])].filter(validProjectId);
  const managedProjects=projects.filter(site=>canManageProject(p,context,site));
- const me={identity:actor,canPrepareProposal:[RAGING,ROOT].includes(actor)||admin(p,context),admin:admin(p,context),ecosystemView:ecosystemView(p,context),managedProjects,permissions:visible.filter(w=>canExecute(p,context,w)).map(w=>w.id),canReadRuns:items.some(w=>canViewWorkflow(p,context,w)&&canReadRun(p,context,w)),authority:'https://roles.bittrees.org',policyActive:Boolean(p&&Date.parse(p.expiresAt)>Date.now()),workflowAuthorityActive:Boolean(p?.scopes.some(s=>s.id==='workflow'&&s.mode==='roles-authoritative')&&Date.parse(p.expiresAt)>Date.now()),requestedAdmin:{name:'raging.eth',address:RAGING,status:admin(p,identityContext(RAGING))?'active':'controller-approval-required'}};
+ const me={identity:actor,canPrepareProposal:actor===ROOT||admin(p,context),admin:admin(p,context),ecosystemView:ecosystemView(p,context),managedProjects,permissions:visible.filter(w=>canExecute(p,context,w)).map(w=>w.id),canReadRuns:items.some(w=>canViewWorkflow(p,context,w)&&canReadRun(p,context,w)),authority:'https://roles.bittrees.org',policyActive:Boolean(p&&Date.parse(p.expiresAt)>Date.now()),workflowAuthorityActive:Boolean(p?.scopes.some(s=>s.id==='workflow'&&s.mode==='roles-authoritative')&&Date.parse(p.expiresAt)>Date.now())};
  const catalogue={workflows:visible,projectRoles:projectRoleViews(p,context,visible),authority:'https://roles.bittrees.org',sources:synced.sources,coverage:'Source workflow metadata updates on refresh. Private content and execution approvals stay in the source app.'};
  async function readRuns() {
  const readable=items.filter(w=>canViewWorkflow(p,context,w)&&canReadRun(p,context,w)).map(w=>w.id);
@@ -103,7 +103,7 @@ export function createHandler({connect=()=>neon(process.env.DATABASE_URL),connec
  if(route==='me'&&req.method==='GET')return send(200,me);
  if(route==='catalogue'&&req.method==='GET')return send(200,catalogue);
  if(route==='authority/proposal'&&req.method==='POST'){
- if(![RAGING,ROOT].includes(actor)&&!admin(p,context))throw fail('Only the requested administrator or current administrator can prepare this proposal.',403);
+ if(actor!==ROOT&&!admin(p,context))throw fail('Only the controller or a current workflow administrator can prepare this proposal.',403);
  const [head]=await sql`SELECT h.revision,h.digest,p.document FROM roles_authority_head h LEFT JOIN roles_authority_policies p ON p.digest=h.digest WHERE h.singleton=true`;if(!head)throw fail('Roles authority is unavailable.',503);
  const policy=workflowProposal(head);
  return send(200,{policy,controller:ROOT,activation:'Approve this exact policy through the controller Safe in TLD. Preparing it does not activate access.',roles:'https://roles.bittrees.org/authority',controllerUrl:'https://tld.bittrees.org'});}
