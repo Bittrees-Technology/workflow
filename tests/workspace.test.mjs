@@ -13,8 +13,8 @@ const def=(id,site,roles)=>({id,name:id+' private process',site,roles,kind:'huma
 const defs=[def('crm-owner-only','crm',['Owner']),def('crm-research-only','crm',['Researcher']),def('research-other-project','research',['Researcher'])];for(const w of defs)await db.query('INSERT INTO workflow_definitions(id,document) VALUES($1,$2)',[w.id,w]);
 for(const w of defs)await db.query('INSERT INTO workflow_runs(id,workflow_id,actor,operation_id,document) VALUES($1,$2,$3,$4,$5)',[randomUUID(),w.id,wallet,randomUUID(),{status:'completed',name:w.name,steps:w.steps}]);
 
-let sourceReads=0,sourceFailure=false;
-const handler=createHandler({connect:()=>sql,sources:async()=>{sourceReads++;if(sourceFailure)throw Error("Source unavailable");return {workflows:[],sources:[]};}});
+let sourceReads=0,sourceFailure=false,administrationProof=null;
+const handler=createHandler({connect:()=>sql,readAdministration:async()=>administrationProof,sources:async()=>{sourceReads++;if(sourceFailure)throw Error("Source unavailable");return {workflows:[],sources:[]};}});
 async function call(identity,path,method='GET'){let status,data;const res={setHeader(){},status(n){status=n;return this;},json(v){data=v;}};await handler({url:'/api/'+path,method,body:{},headers:{origin:'https://workflow.bittrees.org',cookie:identity?'__Host-workflow='+identity:''}},res);return {status,data};}
 test('combined refresh reads sources once rather than three times and matches permitted responses',async()=>{
  sourceReads=0;
@@ -56,4 +56,14 @@ test('former setup administrator cannot prepare a policy without a current role'
  await db.query("INSERT INTO workflow_sessions VALUES($1,$2,now()+interval '1 hour')",[hash(former),former]);
  assert.equal((await call(former,'authority/proposal','POST')).status,403);
  assert.equal((await call(former,'me')).data.canPrepareProposal,false);
+});
+
+test('registry administrator can manage roles without private workflows or execution access',async()=>{
+ administrationProof={enrolled:true,authoritative:true,actions:['project.admin'],checkedAt:Date.now(),expiresAt:Date.now()+5000,request:{project:'workflow',authenticatedWallet:unrelated,subjects:[unrelated]}};
+ try{
+  const r=await call(unrelated,'workspace');assert.equal(r.status,200);assert.equal(r.data.me.projectAdministrator,true);assert.equal(r.data.me.admin,false);assert.equal(r.data.me.canPrepareProposal,false);assert.deepEqual(r.data.workflows,[]);assert.deepEqual(r.data.runs,[]);assert.deepEqual(r.data.me.permissions,[]);
+  assert.equal((await call(unrelated,'authority/proposal','POST')).status,403);
+  administrationProof={...administrationProof,actions:[]};assert.equal((await call(unrelated,'workspace')).data.me.projectAdministrator,false);
+  administrationProof={...administrationProof,actions:['project.admin'],expiresAt:Date.now()-1};assert.equal((await call(unrelated,'workspace')).data.me.projectAdministrator,false);
+ }finally{administrationProof=null;}
 });
