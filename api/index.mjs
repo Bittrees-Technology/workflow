@@ -1,3 +1,4 @@
+import {receiveCorrection,assertCorrectionApproval} from '../lib/index-corrections.mjs';
 import {calendarFeed} from '../lib/calendar.mjs';
 import {readSources} from '../lib/sync/read.mjs';
 import {triggerAuthorized,receiveBriefing} from '../lib/news-trigger.mjs';
@@ -28,6 +29,13 @@ export function createHandler({connect=()=>neon(process.env.DATABASE_URL),connec
  async current(){const sql=connect(),key=cookie(req,'__Host-workflow');if(!key)return null;const [s]=await sql`SELECT identity,expires_at FROM workflow_sessions WHERE hash=${hash(key)} AND expires_at>now()`;return s?{key,identity:s.identity,authTime:new Date(s.expires_at).getTime()-28800000}:null;},
  async establish(identity,authTime){const sql=connect(),key=randomBytes(32).toString('hex'),expires=Math.min(Date.now()+28800000,authTime+604800000),age=Math.max(0,Math.floor((expires-Date.now())/1000));if(identity.includes('@')){const {policy,context}=await accessSnapshot(sql,identity,{authoritySql:connectAuthority()||sql});if(!(context.subjects.length>1||String(process.env.WORKFLOW_SIGNIN_ALLOWLIST||'').split(',').map(x=>x.trim().toLowerCase()).includes(identity)||(policy?.grants||[]).some(g=>g.principal===identity&&Date.parse(g.expiresAt)>Date.now())))throw Error('Workflow access required');}await sql`INSERT INTO workflow_sessions(hash,identity,expires_at) VALUES(${hash(key)},${identity},to_timestamp(${expires/1000}))`;return {key,cookies:[`__Host-workflow=${key}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${age}`]};}
  }});return nodeResponse(await client(await nodeRequest(req,appOrigin)),res);
+ }
+ if(route==='triggers/index-correction'){
+ if(req.method!=='POST')return send(405,{error:'Method not allowed.'});
+ if(!triggerAuthorized(req.headers.authorization,process.env.INDEX_CORRECTIONS_TRIGGER_SECRET))return send(401,{error:'Unauthorized.'});
+ if(Buffer.byteLength(typeof req.body==='string'?req.body:JSON.stringify(req.body||{}))>18000)return send(413,{error:'Request too large.'});
+ const payload=typeof req.body==='string'?JSON.parse(req.body):req.body;
+ return send(200,await receiveCorrection(connect(),payload,process.env.INDEX_CORRECTIONS_REVIEWER));
  }
  if(route==='triggers/news-briefing'){
  if(req.method!=='POST')return send(405,{error:'Method not allowed.'});
@@ -66,7 +74,7 @@ export function createHandler({connect=()=>neon(process.env.DATABASE_URL),connec
  if(!record||!await emailEligible(record.identity))throw fail('Invalid or expired code.',401);await establish(record.identity);return send(200,{ok:true});}
  if(route==='auth/nonce'&&req.method==='POST'){await limit('nonce',20);const nonce=randomBytes(24).toString('hex');await sql`INSERT INTO workflow_nonces(hash,expires_at) VALUES(${hash(nonce)},now()+interval '5 minutes')`;setCookie(res,'__Host-workflow-nonce',nonce,300);return send(200,{nonce,domain:new URL(origin()).host,uri:origin()});}
  if(route==='auth/wallet'&&req.method==='POST'){
- await limit('wallet',30);if(typeof b.message!=='string'||b.message.length>4000||typeof b.signature!=='string'||b.signature.length>12000)throw fail('Invalid sign-in request.');
+ await limit('wallet',30);if(typeof b.message!=='string'||b.message.length>4000||typeof b.signature!=='string'||b.signature.length>18000)throw fail('Invalid sign-in request.');
  let p;try{p=parseSiweMessage(b.message);}catch{throw fail('Invalid wallet message.');}const nonce=cookie(req,'__Host-workflow-nonce');
  if(!nonce||p.nonce!==nonce||p.domain!==new URL(origin()).host||p.uri!==origin()||p.chainId!==1||p.version!=='1'||!p.issuedAt||Math.abs(Date.now()-p.issuedAt.getTime())>300000||!p.expirationTime||p.expirationTime.getTime()<=Date.now()||p.expirationTime.getTime()-p.issuedAt.getTime()>300000||!/^0x[a-f0-9]{40}$/i.test(p.address||''))throw fail('Wallet challenge expired or belongs to another website.',401);
  const [challenge]=await sql`DELETE FROM workflow_nonces WHERE hash=${hash(nonce)} AND expires_at>now() RETURNING hash`;if(!challenge)throw fail('Wallet challenge already used.',401);
@@ -128,6 +136,7 @@ export function createHandler({connect=()=>neon(process.env.DATABASE_URL),connec
  if(route==='runs/update'){
  if(!uuid(b.runId)||!Number.isInteger(b.revision))throw fail('Choose a run and its current revision.');const [row]=await sql`SELECT document,revision FROM workflow_runs WHERE id=${b.runId}::uuid AND workflow_id=${w.id}`;if(!row)throw fail('Run not found.',404);if(row.revision!==b.revision)throw fail('Run changed; refresh before retrying.',409);
  let run=row.document;
+ assertCorrectionApproval(run,actor,b.action,b.stepIndex);
  if(b.action==='complete')run=advance(run,b.stepIndex,b.note);
  else if(b.action==='pause'&&run.status==='running')run={...run,status:'paused'};
  else if(b.action==='resume'&&run.status==='paused')run={...run,status:'running'};
