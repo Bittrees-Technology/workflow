@@ -75,8 +75,11 @@ export function createHandler({connect=()=>neon(process.env.DATABASE_URL),connec
  if(!actor){if(route==='me'&&req.method==='GET')return send(200,{identity:null});throw fail('Sign in with Ethereum or email to continue.',401);}
  if(route==='auth/logout'&&req.method==='POST'){await sql`DELETE FROM workflow_sessions WHERE hash=${hash(cookie(req,'__Host-workflow'))}`;setCookie(res,'__Host-workflow','',0);suppressSso(res,origin());return send(200,{ok:true});}
  const {policy:p,context}=await accessSnapshot(sql,actor,{authoritySql});
- const stored=await definitions(sql,true);
- const synced=await sources(context);
+ // Only the catalogue consumes source-owned metadata. Hub writes select their
+ // own record below; session permissions and hub history use hub definitions.
+ // Keep current authority checks per request, without a cross-user data cache.
+ const stored=req.method==='GET'&&['me','catalogue','runs'].includes(route)?await definitions(sql,true):[];
+ const synced=req.method==='GET'&&route==='catalogue'?await sources(context):{workflows:[],sources:[]};
  const items=[...stored,...synced.workflows];
  const visible=items.filter(w=>w.status!=='removed'&&canViewWorkflow(p,context,w));
  const projects=[...new Set([...sites,...items.map(w=>w.site),...(p?.grants||[]).flatMap(g=>(g.resources||[]).filter(r=>/^project:[a-z][a-z0-9-]{0,62}$/.test(r)).map(r=>r.slice(8)))])].filter(validProjectId);

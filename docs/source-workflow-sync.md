@@ -15,6 +15,16 @@ The hub reads current process metadata from source-owned catalogues on each sign
 
 Unreachable or invalid sources are explicitly marked unavailable and their private rows are withheld. No failure is treated as successful deletion. This is a live metadata view; the hub does not duplicate private source execution history. Synced processes cannot be paused, triggered or removed using hub-only controls: open the source controls instead. Source tombstones retain removed process records where the source supports them.
 
+## Integration efficiency and execution boundaries
+
+Only `GET /api/catalogue` reads source catalogues. Session details and hub run history use hub definitions; writes select their target record directly. A signed-in refresh (`me`, `catalogue`, `runs`) therefore performs one source fan-out rather than three. Every protected request still obtains current Roles/BGOV authority. There is no shared private-data cache, and catalogue refreshes still check current source ownership; source-only metadata never grants hub execution or hub run-history access.
+
+Reuse the existing validated `sourceRecord` SDK and stable `source:project:sourceId` identity. At the source, register only native changes in the authorized transaction: a newer revision produces a changed row, while duplicate or older revisions return no rows and do not update the stored timestamp. Removal is a revisioned tombstone. This is incremental registration; the existing read contracts remain bounded, current snapshots, not a new delta-feed protocol. Never skip the source ownership check based on a previously accepted revision.
+
+Hub execution uses the reviewed definition schema and its fixed `roles-health` adapter; it does not accept arbitrary endpoints or commands. Persist `(actor, operationId)` before dispatch, reuse that operation ID on repeated delivery, and check current authority before returning an existing run. Concurrent or failed deliveries cannot redispatch the same operation. The current read-only adapter makes one attempt with a 10-second timeout; source readers make one attempt per catalogue refresh with a 6-second timeout. No background retry queue is installed. If authority changes before the receipt is committed, keep the run pending review; do not infer success or start another attempt. Future adapters with side effects require destination reconciliation and a validated receipt before any uncertain operation can be retried.
+
+MCP continues to own project discovery and its management/task-sync operation contracts. The local AI continues to own recurring scheduling and reviewed native source adapters. Workflow consumes their metadata; enrolling a source or registering a definition does not approve a schedule, grant tool authority or cut over an original recurring task.
+
 ## Standard for a future app
 
 1. Register the project with Roles and preserve its native ownership and execution approvals.
