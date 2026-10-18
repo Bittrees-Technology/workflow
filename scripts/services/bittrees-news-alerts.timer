@@ -1,0 +1,9 @@
+[Unit]
+Description=Check direct News alert delivery every five minutes
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=5min
+AccuracySec=15s
+Persistent=true
+[Install]
+WantedBy=timers.target
