@@ -1,4 +1,4 @@
-import test from 'node:test';import assert from 'node:assert/strict';import {PGlite} from '@electric-sql/pglite';import {readFileSync} from 'node:fs';import {authorityCte} from '../lib/storage.mjs';import {buildBootstrapPolicy} from '../lib/bootstrap-policy.mjs';import {canManageProject,canViewProject,accessSnapshot} from '../lib/access.mjs';
+import test from 'node:test';import assert from 'node:assert/strict';import {PGlite} from '@electric-sql/pglite';import {readFileSync} from 'node:fs';import {authorityCte} from '../lib/storage.mjs';import {buildBootstrapPolicy,REQUESTED_ADMIN} from '../lib/bootstrap-policy.mjs';import {canManageProject,canViewProject,canExecute,accessSnapshot} from '../lib/access.mjs';
 const actor='0x'+'a'.repeat(40);const db=new PGlite();
 await db.exec(`CREATE TABLE roles_identity_links(identity text PRIMARY KEY,profile_id uuid NOT NULL);CREATE TABLE roles_authority_head(singleton boolean PRIMARY KEY,revision integer,digest text);CREATE TABLE roles_authority_policies(digest text PRIMARY KEY,document jsonb);`);await db.exec(readFileSync(new URL('../schema.sql',import.meta.url),'utf8'));await db.exec(readFileSync(new URL('../sql/partnership-contract.sql',import.meta.url),'utf8'));
 const p={expiresAt:new Date(Date.now()+600000).toISOString(),scopes:[{id:'workflow',mode:'roles-authoritative'}],roles:[{id:'admin',scope:'workflow',authentication:'wallet',actions:['workflow.manage']}],grants:[{role:'admin',principal:actor,resources:['registry'],expiresAt:new Date(Date.now()+500000).toISOString()}],suspensions:[]};
@@ -18,5 +18,25 @@ test('council grants agree across read and write guards and revoke without chang
  assert.equal((await guarded(projectAdmin,'workflow.manage','project:crm')).rows.length,1);assert.equal((await guarded(projectAdmin,'workflow.manage','project:gov')).rows.length,0);assert.equal((await guarded(projectAdmin,'workflow.manage','registry')).rows.length,0);
  ledger.members[1].status='revoked';await db.query('UPDATE roles_partnership_councils SET document=$1,revision=revision+1',[ledger]);assert.equal((await guarded(projectAdmin,'workflow.manage','project:crm')).rows.length,0);
  assert.deepEqual((await db.query('SELECT document FROM roles_authority_policies')).rows[0].document,root);
+});
+test('explicit membership preserves assigned authority and blocks council-derived permissions in reads and writes',async()=>{
+ const root=buildBootstrapPolicy({revision:0,digest:null,document:null}),partner='0x'+'d'.repeat(40),projectAdmin='0x'+'e'.repeat(40);
+ root.partnership.initialPartners=[partner];
+ await db.query("INSERT INTO roles_bgov_balances VALUES($1,420,100,$2,now(),now()+interval '30 seconds')",[partner,'0x'+'2'.repeat(64)]);
+ const ledger={members:[{principal:partner,role:'bittrees.partner',status:'active',project:null,expiresAt:null},{principal:projectAdmin,role:'workflow.project.crm.administrator',status:'active',project:'crm',expiresAt:null}]};
+ await db.query('INSERT INTO roles_partnership_councils(configuration_id,configuration,document) VALUES($1,$2,$3)',[root.partnership.id,root.partnership,ledger]);
+ const save=()=>db.query('UPDATE roles_authority_policies SET document=$1',[root]);const projected=async()=>(await db.query('SELECT document FROM roles_workflow_policy()')).rows[0].document;
+ await save();assert.equal(canManageProject(await projected(),projectAdmin,'crm'),true);assert.equal((await guarded(projectAdmin,'workflow.manage','project:crm')).rows.length,1);
+ root.workflowMembershipMode='explicit-grants';root.grants.push({id:'assigned-research-admin',principal:actor,role:'workflow.project.research.administrator',resources:['project:research'],expiresAt:root.expiresAt});
+ await save();let effective=await projected();assert.equal(canViewProject(effective,partner,'crm'),false);assert.equal(canManageProject(effective,projectAdmin,'crm'),false);assert.equal((await guarded(projectAdmin,'workflow.manage','project:crm')).rows.length,0);
+ assert.equal(canManageProject(effective,actor,'research'),true);assert.equal((await guarded(actor,'workflow.manage','project:research')).rows.length,1);assert.equal((await guarded(actor,'workflow.manage','project:crm')).rows.length,0);assert.equal((await guarded(REQUESTED_ADMIN)).rows.length,1);
+ assert.equal(canExecute(effective,REQUESTED_ADMIN,{id:'source:crm:private',site:'crm',sourceSync:{project:'crm'}}),false);
+ // A stale or injected projection ID cannot bypass the explicit-membership rule.
+ root.grants.push({id:'council.injected',principal:projectAdmin,role:'workflow.project.crm.administrator',resources:['project:crm'],expiresAt:root.expiresAt});await save();effective=await projected();assert.equal(effective.grants.some(g=>g.id?.startsWith('council.')),false);assert.equal(canManageProject(effective,projectAdmin,'crm'),false);assert.equal((await guarded(projectAdmin,'workflow.manage','project:crm')).rows.length,0);
+ // The write guard also denies stale projections independently of the function.
+ await db.exec(`CREATE OR REPLACE FUNCTION roles_workflow_policy() RETURNS TABLE(digest text,document jsonb) LANGUAGE sql AS $$ SELECT h.digest,p.document FROM roles_authority_head h JOIN roles_authority_policies p ON p.digest=h.digest WHERE h.singleton=true $$`);
+ assert.equal((await guarded(projectAdmin,'workflow.manage','project:crm')).rows.length,0);
+ await db.exec(readFileSync(new URL('../sql/partnership-contract.sql',import.meta.url),'utf8'));
+ assert.deepEqual((await db.query('SELECT document FROM roles_authority_policies')).rows[0].document,root);assert.deepEqual((await db.query('SELECT document FROM roles_partnership_councils WHERE configuration_id=$1',[root.partnership.id])).rows[0].document,ledger);
 });
 test.after(async()=>db.close());
