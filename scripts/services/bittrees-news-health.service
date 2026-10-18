@@ -1,0 +1,8 @@
+[Unit]
+Description=Acer-owned News briefing health and bounded recovery
+[Service]
+Type=oneshot
+UMask=0077
+ExecStart=/usr/bin/flock -n /srv/storage/bittrees-news-health/run.lock /srv/storage/bittrees-recovery/runtime/node /srv/storage/bittrees-news-health/news-health.mjs
+TimeoutStartSec=120
+NoNewPrivileges=true
