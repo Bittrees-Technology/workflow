@@ -17,7 +17,10 @@ BEGIN
  SELECT jsonb_set(root_policy,'{grants}',COALESCE(jsonb_agg(g),'[]'::jsonb)) INTO root_policy FROM jsonb_array_elements(root_policy->'grants') g WHERE g->>'role' NOT IN ('bittrees.partner','bittrees.junior-partner','bittrees.associate') OR EXISTS(SELECT 1 FROM roles_bgov_balances b WHERE b.principal=g->>'principal' AND b.valid_until>now() AND b.balance>=CASE g->>'role' WHEN 'bittrees.partner' THEN 420 WHEN 'bittrees.junior-partner' THEN 210 ELSE 69 END);
  -- Safe-approved isolation: preserve explicit grants and council history,
  -- but do not derive workflow permissions from organization membership.
- IF root_policy->>'workflowMembershipMode'='explicit-grants' THEN RETURN QUERY SELECT root_digest,root_policy; RETURN; END IF;
+ IF root_policy->>'workflowMembershipMode'='explicit-grants' THEN
+  SELECT jsonb_set(root_policy,'{grants}',COALESCE(jsonb_agg(g),'[]'::jsonb)) INTO root_policy FROM jsonb_array_elements(root_policy->'grants') g WHERE coalesce(g->>'id','') NOT LIKE 'council.%';
+  RETURN QUERY SELECT root_digest,root_policy; RETURN;
+ END IF;
  council_configuration:=root_policy->'partnership';
  IF council_configuration IS NULL OR (root_policy->>'expiresAt')::timestamptz<=now() THEN RETURN QUERY SELECT root_digest,root_policy; RETURN; END IF;
  IF council_configuration->>'version'<>'1' OR council_configuration->>'rule'<>'strict-majority' OR NOT EXISTS(SELECT 1 FROM jsonb_array_elements(root_policy->'scopes') s WHERE s->>'id'='partnership' AND s->>'mode'='roles-authoritative') OR NOT EXISTS(SELECT 1 FROM jsonb_array_elements(root_policy->'scopes') s WHERE s->>'id'='workflow' AND s->>'mode'='roles-authoritative') THEN RETURN QUERY SELECT root_digest,root_policy; RETURN; END IF;

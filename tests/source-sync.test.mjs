@@ -28,6 +28,16 @@ test('signed-out readers never reach a source; authenticated readers pass verifi
  assert.deepEqual(await readSources(null,{connections}),{workflows:[],sources:[]});assert.equal(calls,0);
  assert.equal((await readSources(context,{connections})).workflows.length,1);
 });
+test('each refresh checks current ownership and withholds prior metadata after revocation or outage',async()=>{
+ let current=record,unavailable=false,calls=0;
+ const connections=()=>[{project:'ai',sql:{query:async()=>{calls++;if(unavailable)throw Error('offline');return [{document:current}];}}}];
+ assert.equal((await readSources(context,{connections})).workflows.length,1);
+ current={...record,revision:2,owners:[other]};
+ assert.deepEqual((await readSources(context,{connections})).workflows,[]);
+ assert.equal((await readSources({identity:other,subjects:[other]},{connections})).workflows.length,1);
+ unavailable=true;const result=await readSources({identity:other,subjects:[other]},{connections});
+ assert.deepEqual(result.workflows,[]);assert.equal(result.sources[0].status,'unavailable');assert.equal(calls,4);
+});
 
 test('numeric research progress remains owner-only and never accepts private content',()=>{
  const progress={fullyVerifiedPeople:0,verificationTarget:200,verificationCheckedAt:'2026-10-16T17:00:00.000Z',verificationAvailable:true,peopleSaved:4,target:74,datasetPeople:130,datasetTarget:200,crmPeople:126,pagesProcessed:64,queued:18,failures:14,skipped:153,measuredAt:'2026-10-16T17:00:00.000Z'};
