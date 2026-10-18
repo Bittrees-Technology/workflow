@@ -1,3 +1,4 @@
+import {deviceCall,grantDevice,startDeviceRun} from '../lib/device-worker.mjs';
 import {readProjectAdministration} from '../adapters/project-administration.mjs';
 import {receiveCorrection,assertCorrectionApproval} from '../lib/index-corrections.mjs';
 import {calendarFeed} from '../lib/calendar.mjs';
@@ -27,8 +28,8 @@ export function createHandler({connect=()=>neon(process.env.DATABASE_URL),connec
  if(route.startsWith('sso/')){
  const env=process.env,appOrigin=origin();
  const client=createSsoClient({clientId:'workflow',origin:appOrigin,issuer:env.BITTREES_SSO_ISSUER||'https://roles.bittrees.org',secret:env.BITTREES_SSO_CLIENT_SECRET,enabled:env.BITTREES_SSO_ENABLED==='1',adapter:{
- async current(){const sql=connect(),key=cookie(req,'__Host-workflow');if(!key)return null;const [s]=await sql`SELECT identity,expires_at FROM workflow_sessions WHERE hash=${hash(key)} AND expires_at>now()`;return s?{key,identity:s.identity,authTime:new Date(s.expires_at).getTime()-28800000}:null;},
- async establish(identity,authTime){const sql=connect(),key=randomBytes(32).toString('hex'),expires=Math.min(Date.now()+28800000,authTime+604800000),age=Math.max(0,Math.floor((expires-Date.now())/1000));if(identity.includes('@')){const {policy,context}=await accessSnapshot(sql,identity,{authoritySql:connectAuthority()||sql});if(!(context.subjects.length>1||String(process.env.WORKFLOW_SIGNIN_ALLOWLIST||'').split(',').map(x=>x.trim().toLowerCase()).includes(identity)||(policy?.grants||[]).some(g=>g.principal===identity&&Date.parse(g.expiresAt)>Date.now())))throw Error('Workflow access required');}await sql`INSERT INTO workflow_sessions(hash,identity,expires_at) VALUES(${hash(key)},${identity},to_timestamp(${expires/1000}))`;return {key,cookies:[`__Host-workflow=${key}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${age}`]};}
+ async current(){const sql=connect(),key=cookie(req,'__Host-workflow');if(!key)return null;const [s]=await sql`SELECT identity,expires_at,authenticated_at FROM workflow_sessions WHERE hash=${hash(key)} AND expires_at>now()`;return s?{key,identity:s.identity,authTime:s.authenticated_at?new Date(s.authenticated_at).getTime():0}:null;},
+ async establish(identity,authTime){const sql=connect(),key=randomBytes(32).toString('hex'),expires=Math.min(Date.now()+28800000,authTime+604800000),age=Math.max(0,Math.floor((expires-Date.now())/1000));if(identity.includes('@')){const {policy,context}=await accessSnapshot(sql,identity,{authoritySql:connectAuthority()||sql});if(!(context.subjects.length>1||String(process.env.WORKFLOW_SIGNIN_ALLOWLIST||'').split(',').map(x=>x.trim().toLowerCase()).includes(identity)||(policy?.grants||[]).some(g=>g.principal===identity&&Date.parse(g.expiresAt)>Date.now())))throw Error('Workflow access required');}await sql`INSERT INTO workflow_sessions(hash,identity,expires_at,authenticated_at) VALUES(${hash(key)},${identity},to_timestamp(${expires/1000}),to_timestamp(${authTime/1000}))`;return {key,cookies:[`__Host-workflow=${key}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${age}`]};}
  }});return nodeResponse(await client(await nodeRequest(req,appOrigin)),res);
  }
  if(route==='triggers/index-correction'){
@@ -45,6 +46,12 @@ export function createHandler({connect=()=>neon(process.env.DATABASE_URL),connec
  const payload=typeof req.body==='string'?JSON.parse(req.body):req.body;
  return send(200,await receiveBriefing(connect(),payload));
  }
+ if(route==='device/call'){
+ if(req.method!=='POST')return send(405,{error:'Method not allowed.'});
+ const sql=connect(),authoritySql=connectAuthority()||sql;
+ const body=typeof req.body==='string'?JSON.parse(req.body):req.body;
+ return send(200,await deviceCall(sql,req.headers,body,{token:process.env.WORKFLOW_MCP_DEVICE_TOKEN,decisionKey:process.env.ROLES_MCP_DECISION_PUBLIC_KEY,refreshAuthority:owner=>accessSnapshot(sql,owner,{authoritySql,readProjectAdministration:readAdministration})}));
+ }
  if(route==='health' &&req.method==='GET')return send(200,{ok:true,site:'workflow.bittrees.org',authority:'https://roles.bittrees.org',storage:Boolean(process.env.DATABASE_URL)});
  if(!['GET','POST'].includes(req.method))return send(405,{error:'Method not allowed.'});
  if(req.method==='POST'&&req.headers.origin!==origin())throw fail('Request origin rejected.',403);
@@ -54,7 +61,7 @@ export function createHandler({connect=()=>neon(process.env.DATABASE_URL),connec
  if(!process.env.DATABASE_URL)throw fail('Workflow storage is not configured.',503);
  const sql=connect(),authoritySql=connectAuthority()||sql;
  async function limit(bucket,max){const key=hash(`${bucket}|${req.headers['x-forwarded-for']||'unknown'}|${Math.floor(Date.now()/600000)}`);const [r]=await sql`INSERT INTO workflow_rate_limits(key,count,expires_at) VALUES(${key},1,now()+interval '10 minutes') ON CONFLICT(key) DO UPDATE SET count=workflow_rate_limits.count+1 RETURNING count`;if(r.count>max)throw fail('Please try again in a few minutes.',429);}
- async function establish(identity){const value=randomBytes(32).toString('hex');await sql`INSERT INTO workflow_sessions(hash,identity,expires_at) VALUES(${hash(value)},${identity},now()+interval '8 hours')`;setCookie(res,'__Host-workflow',value,28800);}
+ async function establish(identity){const value=randomBytes(32).toString('hex');await sql`INSERT INTO workflow_sessions(hash,identity,expires_at,authenticated_at) VALUES(${hash(value)},${identity},now()+interval '8 hours',now())`;setCookie(res,'__Host-workflow',value,28800);}
  async function emailEligible(identity){const {policy,context}=await accessSnapshot(sql,identity,{authoritySql});return context.subjects.length>1||String(process.env.WORKFLOW_SIGNIN_ALLOWLIST||'').split(',').map(x=>x.trim().toLowerCase()).includes(identity)||(policy?.grants||[]).some(g=>g.principal===identity&&Date.parse(g.expiresAt)>Date.now());}
  if(route==='auth/email'&&req.method==='POST'){
  await limit('email',5);const email=String(b.email||'').trim().toLowerCase();if(email.length>254||! /^[^\s@,<>]+@[^\s@,<>]+\.[^\s@,<>]+$/.test(email))throw fail('Enter a valid email address.');
@@ -82,9 +89,19 @@ export function createHandler({connect=()=>neon(process.env.DATABASE_URL),connec
  const client=createPublicClient({chain:mainnet,transport:http(process.env.ETH_RPC_URL||'https://ethereum-rpc.publicnode.com',{timeout:10000})});
  if(!await client.verifyMessage({address:p.address,message:b.message,signature:b.signature}))throw fail('Wallet signature rejected.',401);
  await establish(p.address.toLowerCase());return send(200,{ok:true});}
- const [session]=await sql`SELECT identity FROM workflow_sessions WHERE hash=${hash(cookie(req,'__Host-workflow'))} AND expires_at>now()`;const actor=session?.identity;
+ const [session]=await sql`SELECT identity,expires_at,authenticated_at FROM workflow_sessions WHERE hash=${hash(cookie(req,'__Host-workflow'))} AND expires_at>now()`;const actor=session?.identity;
  if(!actor){if(route==='me'&&req.method==='GET')return send(200,{identity:null});if(route==='workspace'&&req.method==='GET')return send(200,{me:{identity:null},workflows:[],sources:[],projectRoles:[],runs:[]});throw fail('Sign in with Ethereum or email to continue.',401);}
  if(route==='auth/logout'&&req.method==='POST'){await sql`DELETE FROM workflow_sessions WHERE hash=${hash(cookie(req,'__Host-workflow'))}`;setCookie(res,'__Host-workflow','',0);suppressSso(res,origin());return send(200,{ok:true});}
+ if(route==='devices'&&req.method==='GET')return send(200,{devices:await sql`SELECT id,principal,workflow_id,label,expires_at,revoked_at FROM workflow_devices WHERE owner=${actor} ORDER BY created_at DESC LIMIT 100`});
+ if(route==='devices/grant'&&req.method==='POST'){
+ const signedAt=Date.parse(session.authenticated_at);
+ if(!Number.isFinite(signedAt)||signedAt>Date.now()+30000||Date.now()-signedAt>600000)throw fail('Sign in again before connecting a device.',403);
+ await accessSnapshot(sql,actor,{authoritySql,readProjectAdministration:readAdministration});
+ return send(200,await grantDevice(sql,actor,b));}
+ if(route==='devices/revoke'&&req.method==='POST'){
+ if(!uuid(b.id)||b.confirmed!==true)throw fail('Confirm the device connection to revoke.');
+ const rows=await sql`UPDATE workflow_devices SET revoked_at=coalesce(revoked_at,now()) WHERE id=${b.id}::uuid AND owner=${actor} RETURNING id`;
+ if(!rows.length)throw fail('Device not found.',404);return send(200,{revoked:true});}
  const {policy:p,context}=await accessSnapshot(sql,actor,{authoritySql,readProjectAdministration:readAdministration});
  const stored=await definitions(sql,true);
  const synced=await sources(context);
@@ -98,7 +115,9 @@ export function createHandler({connect=()=>neon(process.env.DATABASE_URL),connec
  const readable=items.filter(w=>canViewWorkflow(p,context,w)&&canReadRun(p,context,w)).map(w=>w.id);
  if(!readable.length)return [];
  const rows=await sql`SELECT id,workflow_id,document,revision,created_at FROM workflow_runs WHERE workflow_id=ANY(${readable}::text[]) ORDER BY created_at DESC LIMIT 100`;
- return rows.map(r=>({...r.document,id:r.id,workflowId:r.workflow_id,revision:r.revision,createdAt:r.created_at}));
+ const ids=rows.map(r=>r.id);
+ const jobs=ids.length?await sql`SELECT id,run_id,step_index,state,attempts,lease_until,evidence,evidence_hash,completed_at FROM workflow_device_jobs WHERE run_id=ANY(${ids}::uuid[]) ORDER BY step_index`:[];
+ return rows.map(r=>({...r.document,id:r.id,workflowId:r.workflow_id,revision:r.revision,createdAt:r.created_at,deviceReceipts:jobs.filter(j=>j.run_id===r.id)}));
  }
  if(route==='workspace'&&req.method==='GET')return send(200,{me,...catalogue,runs:await readRuns()});
  if(route==='me'&&req.method==='GET')return send(200,me);
@@ -125,6 +144,7 @@ export function createHandler({connect=()=>neon(process.env.DATABASE_URL),connec
  if(!rows.length)throw fail('Authority or workflow changed. Refresh before retrying.',409);return send(200,{...rows[0],sourceEffect:'Source schedules and source permissions are unchanged.'});}
  if(route==='runs/start'){
  if(w.control!=='hub')throw fail('Use the source website to trigger this workflow.',409);if(!uuid(b.operationId))throw fail('A stable operation ID is required.');
+ if(w.adapter==='local-ai')return send(200,await startDeviceRun(sql,actor,w,{operationId:b.operationId,connectionId:b.connectionId}));
  const runId=randomUUID(),run={status:'running',name:w.name,kind:w.kind,definitionRevision:w.revision,steps:w.steps.map(s=>({...s,status:'pending'}))};
  const rows=await sql.query(`WITH ${authorityCte}, eligible AS (SELECT id FROM workflow_definitions WHERE id=$4 AND status='active' AND revision=$8 FOR SHARE), inserted AS (INSERT INTO workflow_runs(id,workflow_id,actor,operation_id,document) SELECT $5::uuid,$4,$1,$6::uuid,$7::jsonb FROM authority,eligible ON CONFLICT(actor,operation_id) DO NOTHING RETURNING id,document,revision), logged AS (INSERT INTO workflow_events(id,actor,action,workflow_id,run_id) SELECT $9::uuid,$1,'run.started',$4,id FROM inserted) SELECT * FROM inserted`,[actor,'workflow.execute',w.id,w.id,runId,b.operationId,JSON.stringify(run),w.revision,randomUUID()]);
  if(!rows.length){const [old]=await sql`SELECT id,workflow_id FROM workflow_runs WHERE actor=${actor} AND operation_id=${b.operationId}`;const fresh=await accessSnapshot(sql,actor,{authoritySql,readProjectAdministration:readAdministration});if(old&&old.workflow_id===w.id&&canExecute(fresh.policy,fresh.context,w))return send(200,{id:old.id,replayed:true});throw fail('Authority or workflow changed; refresh before starting.',409);}

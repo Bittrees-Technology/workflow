@@ -67,3 +67,13 @@ The server-only `NEWS_BRIEFING_TRIGGER_SECRET` permits only the fixed review-pro
 ### Index correction reviews
 
 The authenticated service endpoint `POST /api/triggers/index-correction` accepts only a fixed correction event from CRM. Configure `INDEX_CORRECTIONS_TRIGGER_SECRET` and the approved wallet in `INDEX_CORRECTIONS_REVIEWER`; register the fixed definition with `node scripts/register-index-corrections.mjs` using the existing database environment. Registration and intake check current Roles authority and never create grants. A submission reference creates at most one run. Only the assigned wallet can complete the explicit publication approval step. This is a human review workflow: publication uses the existing separate site process, and closing the CRM task is manual.
+
+### Local AI device execution
+
+`local-ai` automated definitions run ordered text-generation steps on an explicitly connected Mac. Starting a run creates a durable queue item; a confirmed completion atomically creates its next step. This release does not create recurring schedules or execute arbitrary source-changing tools. Existing source app schedules remain separate.
+
+Apply `schema.sql` before enabling the device route. Set `WORKFLOW_MCP_DEVICE_TOKEN` to a dedicated random gateway credential and `ROLES_MCP_DECISION_PUBLIC_KEY` to the verified Roles decision key. The device route accepts only gateway requests with a fresh signed Roles decision bound to the exact operation, arguments, tenant, workspace, principal and workflow. Current source-owner authority and revocation are rechecked on every operation. Do not expose this token to a device or browser.
+
+The owner connects an enrolled device under the workflow detail panel after fresh sign-in. Existing sessions with no original authentication timestamp must sign in again to grant a device connection. Roles requires separate exact claim/renew/complete delegation; until-revoked delegation additionally requires each parent `delegate-until-revoked:workflow:<action>` permission. No deployment grants authority.
+
+Run history displays saved output, model identity, instruction hash and evidence hash. A model-generated result is evidence of a local text-generation step, not independent verification of an external action or fact. Leases last 15 minutes; the Mac bounds each attempt to 12 minutes. Lost completion replies replay the same saved evidence. Revoked or changed authority prevents progress. Administrators should review runs that exhaust their retry limit; do not mark these complete.
