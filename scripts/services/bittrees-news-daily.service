@@ -1,0 +1,11 @@
+[Unit]
+Description=Acer local AI daily briefing and tagging report
+StartLimitIntervalSec=0
+[Service]
+Type=oneshot
+UMask=0077
+ExecStart=/usr/bin/flock -n /srv/storage/bittrees-news-daily/run.lock /srv/storage/bittrees-recovery/runtime/node /srv/storage/bittrees-news-daily/news-daily-report.mjs
+TimeoutStartSec=180
+Restart=on-failure
+RestartSec=900
+NoNewPrivileges=true
