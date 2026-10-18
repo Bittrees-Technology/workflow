@@ -60,3 +60,12 @@ test('central device queue completes ordered steps exactly once, retains evidenc
  const args={connectionId:randomUUID(),workflowId:'test',operationId:randomUUID()};
  await assert.rejects(deviceCall(sql,{authorization:'Bearer '+'x'.repeat(40)},{operation:'claim',arguments:args,decision:{}},{token:'x'.repeat(40)}),error=>error.status===403);
  });
+
+test('additive device migration preserves legacy sessions and is repeatable without activation',async()=>{
+ const db=new PGlite();try{await db.exec(`CREATE TABLE workflow_definitions(id text PRIMARY KEY);CREATE TABLE workflow_runs(id uuid PRIMARY KEY);CREATE TABLE workflow_sessions(hash text PRIMARY KEY,identity text NOT NULL,expires_at timestamptz NOT NULL);INSERT INTO workflow_sessions VALUES('legacy','owner@example.invalid','2030-01-01T00:00:00Z');`);
+ const before=(await db.query('SELECT hash,identity,expires_at FROM workflow_sessions')).rows;
+ const migration=readFileSync(new URL('../migrations/002-device-worker.sql',import.meta.url),'utf8');await db.exec(migration);await db.exec(migration);
+ assert.deepEqual((await db.query('SELECT hash,identity,expires_at FROM workflow_sessions')).rows,before);assert.equal((await db.query('SELECT authenticated_at FROM workflow_sessions')).rows[0].authenticated_at,null);
+ for(const table of ['workflow_devices','workflow_device_jobs','workflow_device_proofs'])assert.equal((await db.query('SELECT count(*)::int AS n FROM '+table)).rows[0].n,0);
+ }finally{await db.close();}
+});
