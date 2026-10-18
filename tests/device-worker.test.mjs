@@ -1,5 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {PGlite} from '@electric-sql/pglite';import {readFileSync} from 'node:fs';import {randomUUID,generateKeyPairSync,sign,createHash} from 'node:crypto';
-import {grantDevice,startDeviceRun,deviceCall} from '../lib/device-worker.mjs';
+import {grantDevice,startDeviceRun,deviceCall,deviceWorkerEnabled} from '../lib/device-worker.mjs';
 import {canonical,decisionMessage} from '../lib/device-roles-proof.mjs';
 test('central device queue completes ordered steps exactly once, retains evidence and stops on revocation',async()=>{
  const db=new PGlite();try{
@@ -22,17 +22,41 @@ test('central device queue completes ordered steps exactly once, retains evidenc
  };
  const call=(op,a)=>deviceCall(sql,{authorization:'Bearer '+token},envelope(op,a),{token,decisionKey,refreshAuthority:async()=>{}});
  const ca=args(),first=await call('claim',ca);assert.equal(first.job.stepIndex,0);
- assert.equal((await call('claim',ca)).job.leaseId,first.job.leaseId);
+ const replay=await call('claim',ca);assert.equal(replay.job.leaseId,first.job.leaseId);assert.equal(String(replay.job.leaseUntil),String(first.job.leaseUntil));
+ const [beforeAttempts]=await sql`SELECT attempts FROM workflow_device_jobs WHERE id=${first.job.id}::uuid`;assert.equal(beforeAttempts.attempts,1);
  assert.equal((await call('claim',args())).job,null);
  const evidence={model:'fixture',modelDigest:'fixture-digest',inputHash:first.job.inputHash,output:'ready'};
  const done={...args(),jobId:first.job.id,leaseId:first.job.leaseId,evidence};
  assert.equal((await call('complete',done)).followUpQueued,true);
  assert.equal((await call('complete',{...done,operationId:randomUUID()})).replayed,true);
  await assert.rejects(call('complete',{...done,operationId:randomUUID(),evidence:{...evidence,output:'changed'}}));
- const second=await call('claim',args());assert.equal(second.job.stepIndex,1);
+ const secondArgs=args(),second=await call('claim',secondArgs);assert.equal(second.job.stepIndex,1);
+ await sql`UPDATE workflow_device_jobs SET lease_until=now()-interval '1 second' WHERE id=${second.job.id}::uuid`;
+ assert.equal((await call('claim',secondArgs)).job,null,'an expired claim cannot be revived by replay');
+ const replacement=await call('claim',args());assert.equal(replacement.job.id,second.job.id);assert.notEqual(replacement.job.leaseId,second.job.leaseId);
+ await assert.rejects(call('complete',{...args(),jobId:second.job.id,leaseId:second.job.leaseId,evidence:{...evidence,inputHash:second.job.inputHash,output:'stale'}}));
+ await sql`UPDATE workflow_device_jobs SET attempts=5 WHERE id=${replacement.job.id}::uuid`;
+ const [lastClaim]=await sql`SELECT claim_operation FROM workflow_device_jobs WHERE id=${replacement.job.id}::uuid`;
+ assert.equal((await call('claim',{...args(),operationId:lastClaim.claim_operation})).job.leaseId,replacement.job.leaseId,'live final-attempt replay remains idempotent');
+ await sql`UPDATE workflow_device_jobs SET lease_until=now()-interval '1 second' WHERE id=${replacement.job.id}::uuid`;
+ assert.equal((await call('claim',args())).job,null,'five unique attempts exhaust the job');
  await sql`UPDATE workflow_devices SET revoked_at=now() WHERE id=${id}::uuid`;
  await assert.rejects(call('complete',{...args(),jobId:second.job.id,leaseId:second.job.leaseId,evidence:{...evidence,inputHash:second.job.inputHash,output:'complete'}}));
  const [r]=await sql`SELECT document FROM workflow_runs WHERE id=${run.id}::uuid`;assert.equal(r.document.status,'running');
  const [count]=await sql`SELECT count(*)::int AS n FROM workflow_device_jobs`;assert.equal(count.n,2);
  }finally{await db.close();}
 });
+
+ test('device runtime is opt-in and requires both server credentials',()=>{
+ const valid={WORKFLOW_DEVICE_WORKER_ENABLED:'1',WORKFLOW_MCP_DEVICE_TOKEN:'x'.repeat(40),ROLES_MCP_DECISION_PUBLIC_KEY:'configured'};
+ assert.equal(deviceWorkerEnabled({}),false);assert.equal(deviceWorkerEnabled(valid),true);
+ for(const key of Object.keys(valid))assert.equal(deviceWorkerEnabled({...valid,[key]:''}),false);
+ });
+ test('malformed gateway tokens and invalid proofs fail before database or authority calls',async()=>{
+ const sql=()=>{throw Error('unexpected SQL')};sql.query=sql;
+ for(const headers of [{authorization:'Bearer '+'é'.repeat(40)},{authorization:'Bearer '+'x'.repeat(40),origin:'https://untrusted.example'},{authorization:'Bearer '+'x'.repeat(40),cookie:'browser=1'}]){
+ await assert.rejects(deviceCall(sql,headers,{}, {token:'x'.repeat(40)}),error=>error.status===401);
+ }
+ const args={connectionId:randomUUID(),workflowId:'test',operationId:randomUUID()};
+ await assert.rejects(deviceCall(sql,{authorization:'Bearer '+'x'.repeat(40)},{operation:'claim',arguments:args,decision:{}},{token:'x'.repeat(40)}),error=>error.status===403);
+ });

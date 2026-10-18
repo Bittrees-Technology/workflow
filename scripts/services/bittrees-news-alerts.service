@@ -1,0 +1,8 @@
+[Unit]
+Description=Send News health alerts directly from Acer
+[Service]
+Type=oneshot
+UMask=0077
+ExecStart=/usr/bin/flock -n /srv/storage/bittrees-news-health/alerts.lock /srv/storage/bittrees-recovery/runtime/node /srv/storage/bittrees-news-health/news-alerts.mjs
+TimeoutStartSec=45
+NoNewPrivileges=true

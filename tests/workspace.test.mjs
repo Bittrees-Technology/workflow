@@ -16,10 +16,10 @@ for(const w of defs)await db.query('INSERT INTO workflow_runs(id,workflow_id,act
 let sourceReads=0,sourceFailure=false,administrationProof=null;
 const handler=createHandler({connect:()=>sql,readAdministration:async()=>administrationProof,sources:async()=>{sourceReads++;if(sourceFailure)throw Error("Source unavailable");return {workflows:[],sources:[]};}});
 async function call(identity,path,method='GET'){let status,data;const res={setHeader(){},status(n){status=n;return this;},json(v){data=v;}};await handler({url:'/api/'+path,method,body:{},headers:{origin:'https://workflow.bittrees.org',cookie:identity?'__Host-workflow='+identity:''}},res);return {status,data};}
-test('combined refresh reads sources once rather than three times and matches permitted responses',async()=>{
+test('combined and legacy refreshes each read sources once and match permitted responses',async()=>{
  sourceReads=0;
  const me=await call(project,'me'),catalogue=await call(project,'catalogue'),runs=await call(project,'runs');
- assert.equal(sourceReads,3);
+ assert.equal(sourceReads,1);
  sourceReads=0;const result=await call(project,'workspace');assert.equal(result.status,200);assert.equal(sourceReads,1);
  assert.deepEqual(result.data,{me:me.data,...catalogue.data,...runs.data});
  assert.ok(result.data.runs.every(r=>r.workflowId.startsWith('crm-')));

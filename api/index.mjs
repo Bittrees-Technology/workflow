@@ -1,4 +1,6 @@
-import {deviceCall,grantDevice,startDeviceRun} from '../lib/device-worker.mjs';
+import {deviceCall,grantDevice,startDeviceRun,deviceWorkerEnabled} from '../lib/device-worker.mjs';
+import {receiveDaily} from '../lib/news-daily.mjs';
+import {receiveHealth} from '../lib/news-health.mjs';
 import {readProjectAdministration} from '../adapters/project-administration.mjs';
 import {receiveCorrection,assertCorrectionApproval} from '../lib/index-corrections.mjs';
 import {calendarFeed} from '../lib/calendar.mjs';
@@ -39,6 +41,18 @@ export function createHandler({connect=()=>neon(process.env.DATABASE_URL),connec
  const payload=typeof req.body==='string'?JSON.parse(req.body):req.body;
  return send(200,await receiveCorrection(connect(),payload,process.env.INDEX_CORRECTIONS_REVIEWER));
  }
+ if(route==='triggers/news-daily'){
+ if(req.method!=='POST')return send(405,{error:'Method not allowed.'});
+ if(!triggerAuthorized(req.headers.authorization,process.env.NEWS_BRIEFING_TRIGGER_SECRET))return send(401,{error:'Unauthorized.'});
+ if(Buffer.byteLength(typeof req.body==='string'?req.body:JSON.stringify(req.body||{}))>4000)return send(413,{error:'Request too large.'});
+ return send(200,await receiveDaily(connect(),typeof req.body==='string'?JSON.parse(req.body):req.body));
+ }
+ if(route==='triggers/news-health'){
+ if(req.method!=='POST')return send(405,{error:'Method not allowed.'});
+ if(!triggerAuthorized(req.headers.authorization,process.env.NEWS_BRIEFING_TRIGGER_SECRET))return send(401,{error:'Unauthorized.'});
+ if(Buffer.byteLength(typeof req.body==='string'?req.body:JSON.stringify(req.body||{}))>4000)return send(413,{error:'Request too large.'});
+ return send(200,await receiveHealth(connect(),typeof req.body==='string'?JSON.parse(req.body):req.body));
+ }
  if(route==='triggers/news-briefing'){
  if(req.method!=='POST')return send(405,{error:'Method not allowed.'});
  if(!triggerAuthorized(req.headers.authorization,process.env.NEWS_BRIEFING_TRIGGER_SECRET))return send(401,{error:'Unauthorized.'});
@@ -47,6 +61,7 @@ export function createHandler({connect=()=>neon(process.env.DATABASE_URL),connec
  return send(200,await receiveBriefing(connect(),payload));
  }
  if(route==='device/call'){
+ if(!deviceWorkerEnabled())throw fail('Local AI device execution is not enabled.',503);
  if(req.method!=='POST')return send(405,{error:'Method not allowed.'});
  const sql=connect(),authoritySql=connectAuthority()||sql;
  const body=typeof req.body==='string'?JSON.parse(req.body):req.body;
@@ -92,31 +107,37 @@ export function createHandler({connect=()=>neon(process.env.DATABASE_URL),connec
  const [session]=await sql`SELECT identity,expires_at,authenticated_at FROM workflow_sessions WHERE hash=${hash(cookie(req,'__Host-workflow'))} AND expires_at>now()`;const actor=session?.identity;
  if(!actor){if(route==='me'&&req.method==='GET')return send(200,{identity:null});if(route==='workspace'&&req.method==='GET')return send(200,{me:{identity:null},workflows:[],sources:[],projectRoles:[],runs:[]});throw fail('Sign in with Ethereum or email to continue.',401);}
  if(route==='auth/logout'&&req.method==='POST'){await sql`DELETE FROM workflow_sessions WHERE hash=${hash(cookie(req,'__Host-workflow'))}`;setCookie(res,'__Host-workflow','',0);suppressSso(res,origin());return send(200,{ok:true});}
- if(route==='devices'&&req.method==='GET')return send(200,{devices:await sql`SELECT id,principal,workflow_id,label,expires_at,revoked_at FROM workflow_devices WHERE owner=${actor} ORDER BY created_at DESC LIMIT 100`});
+ if(route==='devices'&&req.method==='GET'){if(!deviceWorkerEnabled())return send(200,{enabled:false,devices:[]});return send(200,{enabled:true,devices:await sql`SELECT id,principal,workflow_id,label,expires_at,revoked_at FROM workflow_devices WHERE owner=${actor} ORDER BY created_at DESC LIMIT 100`});}
  if(route==='devices/grant'&&req.method==='POST'){
+ if(!deviceWorkerEnabled())throw fail('Local AI device execution is not enabled.',503);
+ await limit('writes',120);
  const signedAt=Date.parse(session.authenticated_at);
  if(!Number.isFinite(signedAt)||signedAt>Date.now()+30000||Date.now()-signedAt>600000)throw fail('Sign in again before connecting a device.',403);
  await accessSnapshot(sql,actor,{authoritySql,readProjectAdministration:readAdministration});
  return send(200,await grantDevice(sql,actor,b));}
  if(route==='devices/revoke'&&req.method==='POST'){
+ await limit('writes',120);
  if(!uuid(b.id)||b.confirmed!==true)throw fail('Confirm the device connection to revoke.');
  const rows=await sql`UPDATE workflow_devices SET revoked_at=coalesce(revoked_at,now()) WHERE id=${b.id}::uuid AND owner=${actor} RETURNING id`;
  if(!rows.length)throw fail('Device not found.',404);return send(200,{revoked:true});}
  const {policy:p,context}=await accessSnapshot(sql,actor,{authoritySql,readProjectAdministration:readAdministration});
- const stored=await definitions(sql,true);
- const synced=await sources(context);
+ // Workspace and catalogue reads consume source-owned metadata. Hub writes select their
+ // own record below; session permissions and hub history use hub definitions.
+ // Keep current authority checks per request, without a cross-user data cache.
+ const stored=req.method==='GET'&&['me','catalogue','runs','workspace'].includes(route)?await definitions(sql,true):[];
+ const synced=req.method==='GET'&&['catalogue','workspace'].includes(route)?await sources(context):{workflows:[],sources:[]};
  const items=[...stored,...synced.workflows];
  const visible=items.filter(w=>w.status!=='removed'&&canViewWorkflow(p,context,w));
  const projects=[...new Set([...sites,...items.map(w=>w.site),...(p?.grants||[]).flatMap(g=>(g.resources||[]).filter(r=>/^project:[a-z][a-z0-9-]{0,62}$/.test(r)).map(r=>r.slice(8)))])].filter(validProjectId);
  const managedProjects=projects.filter(site=>canManageProject(p,context,site));
- const me={identity:actor,projectAdministrator:projectAdministrator(p,context),canPrepareProposal:actor===ROOT||admin(p,context),admin:admin(p,context),ecosystemView:ecosystemView(p,context),managedProjects,permissions:visible.filter(w=>canExecute(p,context,w)).map(w=>w.id),canReadRuns:items.some(w=>canViewWorkflow(p,context,w)&&canReadRun(p,context,w)),authority:'https://roles.bittrees.org',policyActive:Boolean(p&&Date.parse(p.expiresAt)>Date.now()),workflowAuthorityActive:Boolean(p?.scopes.some(s=>s.id==='workflow'&&s.mode==='roles-authoritative')&&Date.parse(p.expiresAt)>Date.now())};
+ const me={identity:actor,deviceWorkerEnabled:deviceWorkerEnabled(),projectAdministrator:projectAdministrator(p,context),canPrepareProposal:actor===ROOT||admin(p,context),admin:admin(p,context),ecosystemView:ecosystemView(p,context),managedProjects,permissions:visible.filter(w=>canExecute(p,context,w)).map(w=>w.id),canReadRuns:items.some(w=>canViewWorkflow(p,context,w)&&canReadRun(p,context,w)),authority:'https://roles.bittrees.org',policyActive:Boolean(p&&Date.parse(p.expiresAt)>Date.now()),workflowAuthorityActive:Boolean(p?.scopes.some(s=>s.id==='workflow'&&s.mode==='roles-authoritative')&&Date.parse(p.expiresAt)>Date.now())};
  const catalogue={workflows:visible,projectRoles:projectRoleViews(p,context,visible),authority:'https://roles.bittrees.org',sources:synced.sources,coverage:'Source workflow metadata updates on refresh. Private content and execution approvals stay in the source app.'};
  async function readRuns() {
  const readable=items.filter(w=>canViewWorkflow(p,context,w)&&canReadRun(p,context,w)).map(w=>w.id);
  if(!readable.length)return [];
  const rows=await sql`SELECT id,workflow_id,document,revision,created_at FROM workflow_runs WHERE workflow_id=ANY(${readable}::text[]) ORDER BY created_at DESC LIMIT 100`;
  const ids=rows.map(r=>r.id);
- const jobs=ids.length?await sql`SELECT id,run_id,step_index,state,attempts,lease_until,evidence,evidence_hash,completed_at FROM workflow_device_jobs WHERE run_id=ANY(${ids}::uuid[]) ORDER BY step_index`:[];
+ const jobs=deviceWorkerEnabled()&&ids.length?await sql`SELECT id,run_id,step_index,state,attempts,lease_until,evidence,evidence_hash,completed_at FROM workflow_device_jobs WHERE run_id=ANY(${ids}::uuid[]) ORDER BY step_index`:[];
  return rows.map(r=>({...r.document,id:r.id,workflowId:r.workflow_id,revision:r.revision,createdAt:r.created_at,deviceReceipts:jobs.filter(j=>j.run_id===r.id)}));
  }
  if(route==='workspace'&&req.method==='GET')return send(200,{me,...catalogue,runs:await readRuns()});
@@ -132,7 +153,7 @@ export function createHandler({connect=()=>neon(process.env.DATABASE_URL),connec
  if(req.method!=='POST')throw fail('Not found.',404);
  await limit('writes',120);
  if(route==='workflows/create'){
- const w=definition.parse(b.workflow);const id=randomUUID();
+ const w=definition.parse(b.workflow);if(w.adapter==='local-ai'&&!deviceWorkerEnabled())throw fail('Local AI device execution is not enabled.',503);const id=randomUUID();
  const rows=await sql.query(`WITH ${authorityCte}, inserted AS (INSERT INTO workflow_definitions(id,document) SELECT $4,$5::jsonb FROM authority RETURNING id), logged AS (INSERT INTO workflow_events(id,actor,action,workflow_id) SELECT $6::uuid,$1,'workflow.created',id FROM inserted) SELECT id FROM inserted`,[actor,'workflow.manage',projectResource(w.site),id,JSON.stringify({...w,id,evidence:'Registered in Workflow hub'}),randomUUID()]);
  if(!rows.length)throw fail('Roles has not granted workflow administration.',403);return send(200,{id});}
  const [record]=await sql`SELECT id,document,status,revision FROM workflow_definitions WHERE id=${String(b.workflowId||'')} AND status<>'removed'`;if(!record)throw fail('Workflow not found.',404);
@@ -144,7 +165,7 @@ export function createHandler({connect=()=>neon(process.env.DATABASE_URL),connec
  if(!rows.length)throw fail('Authority or workflow changed. Refresh before retrying.',409);return send(200,{...rows[0],sourceEffect:'Source schedules and source permissions are unchanged.'});}
  if(route==='runs/start'){
  if(w.control!=='hub')throw fail('Use the source website to trigger this workflow.',409);if(!uuid(b.operationId))throw fail('A stable operation ID is required.');
- if(w.adapter==='local-ai')return send(200,await startDeviceRun(sql,actor,w,{operationId:b.operationId,connectionId:b.connectionId}));
+ if(w.adapter==='local-ai'){if(!deviceWorkerEnabled())throw fail('Local AI device execution is not enabled.',503);return send(200,await startDeviceRun(sql,actor,w,{operationId:b.operationId,connectionId:b.connectionId}));}
  const runId=randomUUID(),run={status:'running',name:w.name,kind:w.kind,definitionRevision:w.revision,steps:w.steps.map(s=>({...s,status:'pending'}))};
  const rows=await sql.query(`WITH ${authorityCte}, eligible AS (SELECT id FROM workflow_definitions WHERE id=$4 AND status='active' AND revision=$8 FOR SHARE), inserted AS (INSERT INTO workflow_runs(id,workflow_id,actor,operation_id,document) SELECT $5::uuid,$4,$1,$6::uuid,$7::jsonb FROM authority,eligible ON CONFLICT(actor,operation_id) DO NOTHING RETURNING id,document,revision), logged AS (INSERT INTO workflow_events(id,actor,action,workflow_id,run_id) SELECT $9::uuid,$1,'run.started',$4,id FROM inserted) SELECT * FROM inserted`,[actor,'workflow.execute',w.id,w.id,runId,b.operationId,JSON.stringify(run),w.revision,randomUUID()]);
  if(!rows.length){const [old]=await sql`SELECT id,workflow_id FROM workflow_runs WHERE actor=${actor} AND operation_id=${b.operationId}`;const fresh=await accessSnapshot(sql,actor,{authoritySql,readProjectAdministration:readAdministration});if(old&&old.workflow_id===w.id&&canExecute(fresh.policy,fresh.context,w))return send(200,{id:old.id,replayed:true});throw fail('Authority or workflow changed; refresh before starting.',409);}
