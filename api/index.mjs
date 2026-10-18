@@ -1,31 +1,56 @@
+import {receiveDaily} from '../lib/news-daily.mjs';
+import {receiveHealth} from '../lib/news-health.mjs';
+import {readProjectAdministration} from '../adapters/project-administration.mjs';
+import {receiveCorrection,assertCorrectionApproval} from '../lib/index-corrections.mjs';
+import {calendarFeed} from '../lib/calendar.mjs';
 import {readSources} from '../lib/sync/read.mjs';
 import {triggerAuthorized,receiveBriefing} from '../lib/news-trigger.mjs';
 import {createSsoClient,nodeRequest,nodeResponse,suppressSso} from '../shared/sso/client.mjs';
 import {rolesHealthResult} from '../lib/roles-health.mjs';
-import {accessSnapshot,identityContext,canViewWorkflow,canExecute,canReadRun,canManageProject,ecosystemView,projectRoleViews,projectResource} from '../lib/access.mjs';
+import {accessSnapshot,projectAdministrator,canViewWorkflow,canExecute,canReadRun,canManageProject,ecosystemView,projectRoleViews,projectResource} from '../lib/access.mjs';
 import {sites,validProjectId} from '../lib/sites.mjs';
 import {workflowProposal} from '../lib/proposal.mjs';
 import {neon} from '@neondatabase/serverless';
 import {createHash,randomBytes,randomUUID,randomInt,timingSafeEqual} from 'node:crypto';
 import {createPublicClient,http} from 'viem';import {mainnet} from 'viem/chains';import {parseSiweMessage} from 'viem/siwe';
 import {definition,advance,fail,admin,allowed} from '../lib/model.mjs';import {authorityCte,currentPolicy,definitions} from '../lib/storage.mjs';
-const ROOT='0x1b6c450fadb7c77191f152473fc2f79dc515fa77',RAGING='0xe5350d96fc3161bf5c385843ec5ee24e8b465b2f';
+const ROOT='0x1b6c450fadb7c77191f152473fc2f79dc515fa77';
 const hash=v=>createHash('sha256').update(v).digest('hex'),origin=()=>process.env.APP_ORIGIN||'https://workflow.bittrees.org';
 const cookie=(req,name)=>String(req.headers.cookie||'').split(';').map(x=>x.trim()).find(x=>x.startsWith(name+'='))?.slice(name.length+1)||'';
 const setCookie=(res,name,value,age)=>res.setHeader('Set-Cookie',`${name}=${value}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${age}`);
 const uuid=v=>typeof v==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(v);
-export function createHandler({connect=()=>neon(process.env.DATABASE_URL),connectAuthority=()=>process.env.ROLES_DATABASE_URL?neon(process.env.ROLES_DATABASE_URL):null,fetcher=fetch,sources=readSources}={}){return async function handler(req,res){
+export function createHandler({connect=()=>neon(process.env.DATABASE_URL),connectAuthority=()=>process.env.ROLES_DATABASE_URL?neon(process.env.ROLES_DATABASE_URL):null,fetcher=fetch,sources=readSources,readAdministration=readProjectAdministration}={}){return async function handler(req,res){
  res.setHeader('Cache-Control','no-store');res.setHeader('X-Robots-Tag','noindex');
  const send=(status,body)=>res.status(status).json(body);
  try{
  const route=new URL(req.url,origin()).pathname.replace(/^\/api\/?/,'');
  if(route==='shared-roles-health'&&req.method==='GET')return send(200,{protocol:'bittrees-roles-ecosystem-v1',project:'workflow',configured:!!process.env.ROLES_ECOSYSTEM_REQUEST_PRIVATE_KEY&&!!process.env.ROLES_ECOSYSTEM_DECISION_PUBLIC_KEY});
+ if(route==='calendar'&&req.method==='POST')return send(200,await calendarFeed(req,connect(),connectAuthority()));
  if(route.startsWith('sso/')){
  const env=process.env,appOrigin=origin();
  const client=createSsoClient({clientId:'workflow',origin:appOrigin,issuer:env.BITTREES_SSO_ISSUER||'https://roles.bittrees.org',secret:env.BITTREES_SSO_CLIENT_SECRET,enabled:env.BITTREES_SSO_ENABLED==='1',adapter:{
  async current(){const sql=connect(),key=cookie(req,'__Host-workflow');if(!key)return null;const [s]=await sql`SELECT identity,expires_at FROM workflow_sessions WHERE hash=${hash(key)} AND expires_at>now()`;return s?{key,identity:s.identity,authTime:new Date(s.expires_at).getTime()-28800000}:null;},
  async establish(identity,authTime){const sql=connect(),key=randomBytes(32).toString('hex'),expires=Math.min(Date.now()+28800000,authTime+604800000),age=Math.max(0,Math.floor((expires-Date.now())/1000));if(identity.includes('@')){const {policy,context}=await accessSnapshot(sql,identity,{authoritySql:connectAuthority()||sql});if(!(context.subjects.length>1||String(process.env.WORKFLOW_SIGNIN_ALLOWLIST||'').split(',').map(x=>x.trim().toLowerCase()).includes(identity)||(policy?.grants||[]).some(g=>g.principal===identity&&Date.parse(g.expiresAt)>Date.now())))throw Error('Workflow access required');}await sql`INSERT INTO workflow_sessions(hash,identity,expires_at) VALUES(${hash(key)},${identity},to_timestamp(${expires/1000}))`;return {key,cookies:[`__Host-workflow=${key}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${age}`]};}
  }});return nodeResponse(await client(await nodeRequest(req,appOrigin)),res);
+ }
+ if(route==='triggers/index-correction'){
+ if(req.method!=='POST')return send(405,{error:'Method not allowed.'});
+ if(!triggerAuthorized(req.headers.authorization,process.env.INDEX_CORRECTIONS_TRIGGER_SECRET))return send(401,{error:'Unauthorized.'});
+ if(Buffer.byteLength(typeof req.body==='string'?req.body:JSON.stringify(req.body||{}))>18000)return send(413,{error:'Request too large.'});
+ const payload=typeof req.body==='string'?JSON.parse(req.body):req.body;
+ return send(200,await receiveCorrection(connect(),payload,process.env.INDEX_CORRECTIONS_REVIEWER));
+ }
+ if(route==='triggers/news-daily'){
+ if(req.method!=='POST')return send(405,{error:'Method not allowed.'});
+ if(!triggerAuthorized(req.headers.authorization,process.env.NEWS_BRIEFING_TRIGGER_SECRET))return send(401,{error:'Unauthorized.'});
+ if(Buffer.byteLength(typeof req.body==='string'?req.body:JSON.stringify(req.body||{}))>4000)return send(413,{error:'Request too large.'});
+ return send(200,await receiveDaily(connect(),typeof req.body==='string'?JSON.parse(req.body):req.body));
+ }
+ if(route==='triggers/news-health'){
+ if(req.method!=='POST')return send(405,{error:'Method not allowed.'});
+ if(!triggerAuthorized(req.headers.authorization,process.env.NEWS_BRIEFING_TRIGGER_SECRET))return send(401,{error:'Unauthorized.'});
+ if(Buffer.byteLength(typeof req.body==='string'?req.body:JSON.stringify(req.body||{}))>4000)return send(413,{error:'Request too large.'});
+ return send(200,await receiveHealth(connect(),typeof req.body==='string'?JSON.parse(req.body):req.body));
  }
  if(route==='triggers/news-briefing'){
  if(req.method!=='POST')return send(405,{error:'Method not allowed.'});
@@ -64,7 +89,7 @@ export function createHandler({connect=()=>neon(process.env.DATABASE_URL),connec
  if(!record||!await emailEligible(record.identity))throw fail('Invalid or expired code.',401);await establish(record.identity);return send(200,{ok:true});}
  if(route==='auth/nonce'&&req.method==='POST'){await limit('nonce',20);const nonce=randomBytes(24).toString('hex');await sql`INSERT INTO workflow_nonces(hash,expires_at) VALUES(${hash(nonce)},now()+interval '5 minutes')`;setCookie(res,'__Host-workflow-nonce',nonce,300);return send(200,{nonce,domain:new URL(origin()).host,uri:origin()});}
  if(route==='auth/wallet'&&req.method==='POST'){
- await limit('wallet',30);if(typeof b.message!=='string'||b.message.length>4000||typeof b.signature!=='string'||b.signature.length>12000)throw fail('Invalid sign-in request.');
+ await limit('wallet',30);if(typeof b.message!=='string'||b.message.length>4000||typeof b.signature!=='string'||b.signature.length>18000)throw fail('Invalid sign-in request.');
  let p;try{p=parseSiweMessage(b.message);}catch{throw fail('Invalid wallet message.');}const nonce=cookie(req,'__Host-workflow-nonce');
  if(!nonce||p.nonce!==nonce||p.domain!==new URL(origin()).host||p.uri!==origin()||p.chainId!==1||p.version!=='1'||!p.issuedAt||Math.abs(Date.now()-p.issuedAt.getTime())>300000||!p.expirationTime||p.expirationTime.getTime()<=Date.now()||p.expirationTime.getTime()-p.issuedAt.getTime()>300000||!/^0x[a-f0-9]{40}$/i.test(p.address||''))throw fail('Wallet challenge expired or belongs to another website.',401);
  const [challenge]=await sql`DELETE FROM workflow_nonces WHERE hash=${hash(nonce)} AND expires_at>now() RETURNING hash`;if(!challenge)throw fail('Wallet challenge already used.',401);
@@ -72,28 +97,36 @@ export function createHandler({connect=()=>neon(process.env.DATABASE_URL),connec
  if(!await client.verifyMessage({address:p.address,message:b.message,signature:b.signature}))throw fail('Wallet signature rejected.',401);
  await establish(p.address.toLowerCase());return send(200,{ok:true});}
  const [session]=await sql`SELECT identity FROM workflow_sessions WHERE hash=${hash(cookie(req,'__Host-workflow'))} AND expires_at>now()`;const actor=session?.identity;
- if(!actor){if(route==='me'&&req.method==='GET')return send(200,{identity:null});throw fail('Sign in with Ethereum or email to continue.',401);}
+ if(!actor){if(route==='me'&&req.method==='GET')return send(200,{identity:null});if(route==='workspace'&&req.method==='GET')return send(200,{me:{identity:null},workflows:[],sources:[],projectRoles:[],runs:[]});throw fail('Sign in with Ethereum or email to continue.',401);}
  if(route==='auth/logout'&&req.method==='POST'){await sql`DELETE FROM workflow_sessions WHERE hash=${hash(cookie(req,'__Host-workflow'))}`;setCookie(res,'__Host-workflow','',0);suppressSso(res,origin());return send(200,{ok:true});}
- const {policy:p,context}=await accessSnapshot(sql,actor,{authoritySql});
- // Only the catalogue consumes source-owned metadata. Hub writes select their
+ const {policy:p,context}=await accessSnapshot(sql,actor,{authoritySql,readProjectAdministration:readAdministration});
+ // Workspace and catalogue reads consume source-owned metadata. Hub writes select their
  // own record below; session permissions and hub history use hub definitions.
  // Keep current authority checks per request, without a cross-user data cache.
- const stored=req.method==='GET'&&['me','catalogue','runs'].includes(route)?await definitions(sql,true):[];
- const synced=req.method==='GET'&&route==='catalogue'?await sources(context):{workflows:[],sources:[]};
+ const stored=req.method==='GET'&&['me','catalogue','runs','workspace'].includes(route)?await definitions(sql,true):[];
+ const synced=req.method==='GET'&&['catalogue','workspace'].includes(route)?await sources(context):{workflows:[],sources:[]};
  const items=[...stored,...synced.workflows];
  const visible=items.filter(w=>w.status!=='removed'&&canViewWorkflow(p,context,w));
  const projects=[...new Set([...sites,...items.map(w=>w.site),...(p?.grants||[]).flatMap(g=>(g.resources||[]).filter(r=>/^project:[a-z][a-z0-9-]{0,62}$/.test(r)).map(r=>r.slice(8)))])].filter(validProjectId);
  const managedProjects=projects.filter(site=>canManageProject(p,context,site));
- if(route==='me'&&req.method==='GET')return send(200,{identity:actor,canPrepareProposal:[RAGING,ROOT].includes(actor)||admin(p,context),admin:admin(p,context),ecosystemView:ecosystemView(p,context),managedProjects,permissions:visible.filter(w=>canExecute(p,context,w)).map(w=>w.id),canReadRuns:items.some(w=>canViewWorkflow(p,context,w)&&canReadRun(p,context,w)),authority:'https://roles.bittrees.org',policyActive:Boolean(p&&Date.parse(p.expiresAt)>Date.now()),workflowAuthorityActive:Boolean(p?.scopes.some(s=>s.id==='workflow'&&s.mode==='roles-authoritative')&&Date.parse(p.expiresAt)>Date.now()),requestedAdmin:{name:'raging.eth',address:RAGING,status:admin(p,identityContext(RAGING))?'active':'controller-approval-required'}});
- if(route==='catalogue'&&req.method==='GET')return send(200,{workflows:visible,projectRoles:projectRoleViews(p,context,visible),authority:'https://roles.bittrees.org',sources:synced.sources,coverage:'Source workflow metadata updates on refresh. Private content and execution approvals stay in the source app.'});
+ const me={identity:actor,projectAdministrator:projectAdministrator(p,context),canPrepareProposal:actor===ROOT||admin(p,context),admin:admin(p,context),ecosystemView:ecosystemView(p,context),managedProjects,permissions:visible.filter(w=>canExecute(p,context,w)).map(w=>w.id),canReadRuns:items.some(w=>canViewWorkflow(p,context,w)&&canReadRun(p,context,w)),authority:'https://roles.bittrees.org',policyActive:Boolean(p&&Date.parse(p.expiresAt)>Date.now()),workflowAuthorityActive:Boolean(p?.scopes.some(s=>s.id==='workflow'&&s.mode==='roles-authoritative')&&Date.parse(p.expiresAt)>Date.now())};
+ const catalogue={workflows:visible,projectRoles:projectRoleViews(p,context,visible),authority:'https://roles.bittrees.org',sources:synced.sources,coverage:'Source workflow metadata updates on refresh. Private content and execution approvals stay in the source app.'};
+ async function readRuns() {
+ const readable=items.filter(w=>canViewWorkflow(p,context,w)&&canReadRun(p,context,w)).map(w=>w.id);
+ if(!readable.length)return [];
+ const rows=await sql`SELECT id,workflow_id,document,revision,created_at FROM workflow_runs WHERE workflow_id=ANY(${readable}::text[]) ORDER BY created_at DESC LIMIT 100`;
+ return rows.map(r=>({...r.document,id:r.id,workflowId:r.workflow_id,revision:r.revision,createdAt:r.created_at}));
+ }
+ if(route==='workspace'&&req.method==='GET')return send(200,{me,...catalogue,runs:await readRuns()});
+ if(route==='me'&&req.method==='GET')return send(200,me);
+ if(route==='catalogue'&&req.method==='GET')return send(200,catalogue);
  if(route==='authority/proposal'&&req.method==='POST'){
- if(![RAGING,ROOT].includes(actor)&&!admin(p,context))throw fail('Only the requested administrator or current administrator can prepare this proposal.',403);
+ if(actor!==ROOT&&!admin(p,context))throw fail('Only the controller or a current workflow administrator can prepare this proposal.',403);
  const [head]=await sql`SELECT h.revision,h.digest,p.document FROM roles_authority_head h LEFT JOIN roles_authority_policies p ON p.digest=h.digest WHERE h.singleton=true`;if(!head)throw fail('Roles authority is unavailable.',503);
  const policy=workflowProposal(head);
  return send(200,{policy,controller:ROOT,activation:'Approve this exact policy through the controller Safe in TLD. Preparing it does not activate access.',roles:'https://roles.bittrees.org/authority',controllerUrl:'https://tld.bittrees.org'});}
  if(route==='runs'&&req.method==='GET'){
- const readable=items.filter(w=>canViewWorkflow(p,context,w)&&canReadRun(p,context,w)).map(w=>w.id);if(!readable.length)throw fail('Roles has not granted run-history access.',403);
- const rows=await sql`SELECT id,workflow_id,document,revision,created_at FROM workflow_runs WHERE workflow_id=ANY(${readable}::text[]) ORDER BY created_at DESC LIMIT 100`;return send(200,{runs:rows.map(r=>({...r.document,id:r.id,workflowId:r.workflow_id,revision:r.revision,createdAt:r.created_at}))});}
+ if(!me.canReadRuns)throw fail('Roles has not granted run-history access.',403);return send(200,{runs:await readRuns()});}
  if(req.method!=='POST')throw fail('Not found.',404);
  await limit('writes',120);
  if(route==='workflows/create'){
@@ -111,7 +144,7 @@ export function createHandler({connect=()=>neon(process.env.DATABASE_URL),connec
  if(w.control!=='hub')throw fail('Use the source website to trigger this workflow.',409);if(!uuid(b.operationId))throw fail('A stable operation ID is required.');
  const runId=randomUUID(),run={status:'running',name:w.name,kind:w.kind,definitionRevision:w.revision,steps:w.steps.map(s=>({...s,status:'pending'}))};
  const rows=await sql.query(`WITH ${authorityCte}, eligible AS (SELECT id FROM workflow_definitions WHERE id=$4 AND status='active' AND revision=$8 FOR SHARE), inserted AS (INSERT INTO workflow_runs(id,workflow_id,actor,operation_id,document) SELECT $5::uuid,$4,$1,$6::uuid,$7::jsonb FROM authority,eligible ON CONFLICT(actor,operation_id) DO NOTHING RETURNING id,document,revision), logged AS (INSERT INTO workflow_events(id,actor,action,workflow_id,run_id) SELECT $9::uuid,$1,'run.started',$4,id FROM inserted) SELECT * FROM inserted`,[actor,'workflow.execute',w.id,w.id,runId,b.operationId,JSON.stringify(run),w.revision,randomUUID()]);
- if(!rows.length){const [old]=await sql`SELECT id,workflow_id FROM workflow_runs WHERE actor=${actor} AND operation_id=${b.operationId}`;const fresh=await accessSnapshot(sql,actor,{authoritySql});if(old&&old.workflow_id===w.id&&canExecute(fresh.policy,fresh.context,w))return send(200,{id:old.id,replayed:true});throw fail('Authority or workflow changed; refresh before starting.',409);}
+ if(!rows.length){const [old]=await sql`SELECT id,workflow_id FROM workflow_runs WHERE actor=${actor} AND operation_id=${b.operationId}`;const fresh=await accessSnapshot(sql,actor,{authoritySql,readProjectAdministration:readAdministration});if(old&&old.workflow_id===w.id&&canExecute(fresh.policy,fresh.context,w))return send(200,{id:old.id,replayed:true});throw fail('Authority or workflow changed; refresh before starting.',409);}
  if(w.kind==='automated'){
  let result;try{const r=await fetcher('https://roles.bittrees.org/api/health',{signal:AbortSignal.timeout(10000),redirect:'error'});const data=await r.json();const health=rolesHealthResult(r,data);result={...run,status:health.healthy?'completed':'failed',steps:run.steps.map(s=>({...s,status:health.healthy?'completed':'failed',note:health.note,completedAt:new Date().toISOString()}))};}catch{result={...run,status:'failed',steps:run.steps.map(s=>({...s,status:'failed',note:'Roles did not confirm availability. Retry with a new run.'}))};}
  // Commit the receipt only under current authority and active workflow state.
@@ -121,6 +154,7 @@ export function createHandler({connect=()=>neon(process.env.DATABASE_URL),connec
  if(route==='runs/update'){
  if(!uuid(b.runId)||!Number.isInteger(b.revision))throw fail('Choose a run and its current revision.');const [row]=await sql`SELECT document,revision FROM workflow_runs WHERE id=${b.runId}::uuid AND workflow_id=${w.id}`;if(!row)throw fail('Run not found.',404);if(row.revision!==b.revision)throw fail('Run changed; refresh before retrying.',409);
  let run=row.document;
+ assertCorrectionApproval(run,actor,b.action,b.stepIndex);
  if(b.action==='complete')run=advance(run,b.stepIndex,b.note);
  else if(b.action==='pause'&&run.status==='running')run={...run,status:'paused'};
  else if(b.action==='resume'&&run.status==='paused')run={...run,status:'running'};

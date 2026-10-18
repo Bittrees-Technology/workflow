@@ -1,0 +1,7 @@
+[Unit]
+Description=Daily previous-UTC-day briefing report at 08:05 UTC
+[Timer]
+OnCalendar=*-*-* 08:05:00 UTC
+Persistent=true
+[Install]
+WantedBy=timers.target

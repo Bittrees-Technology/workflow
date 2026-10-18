@@ -17,7 +17,7 @@ Unreachable or invalid sources are explicitly marked unavailable and their priva
 
 ## Integration efficiency and execution boundaries
 
-Only `GET /api/catalogue` reads source catalogues. Session details and hub run history use hub definitions; writes select their target record directly. A signed-in refresh (`me`, `catalogue`, `runs`) therefore performs one source fan-out rather than three. Every protected request still obtains current Roles/BGOV authority. There is no shared private-data cache, and catalogue refreshes still check current source ownership; source-only metadata never grants hub execution or hub run-history access.
+Only `GET /api/workspace` and `GET /api/catalogue` read source catalogues. Session details and hub run history use hub definitions; writes select their target record directly. The foreground UI uses the combined workspace response; older clients using `me`, `catalogue`, `runs` also perform only one source fan-out. Every protected request still obtains current Roles/BGOV authority. There is no shared private-data cache, and catalogue refreshes still check current source ownership; source-only metadata never grants hub execution or hub run-history access.
 
 Reuse the existing validated `sourceRecord` SDK and stable `source:project:sourceId` identity. At the source, register only native changes in the authorized transaction: a newer revision produces a changed row, while duplicate or older revisions return no rows and do not update the stored timestamp. Removal is a revisioned tombstone. This is incremental registration; the existing read contracts remain bounded, current snapshots, not a new delta-feed protocol. Never skip the source ownership check based on a previously accepted revision.
 

@@ -1,0 +1,10 @@
+import {isDeepStrictEqual} from 'node:util';
+import {neon} from '@neondatabase/serverless';
+import {correctionWorkflow as w} from '../lib/index-corrections.mjs';
+import {authorityCte} from '../lib/storage.mjs';
+const sql=neon(process.env.DATABASE_URL);
+const actor=process.env.INDEX_CORRECTIONS_REVIEWER;
+const inserted=await sql.query(`WITH ${authorityCte} INSERT INTO workflow_definitions(id,document) SELECT $4,$5::jsonb FROM authority ON CONFLICT(id) DO NOTHING RETURNING id`,[actor,'workflow.manage','project:index',w.id,JSON.stringify(w)]);
+const rows=await sql.query('SELECT document,status FROM workflow_definitions WHERE id=$1',[w.id]);
+if(rows.length!==1||!isDeepStrictEqual(rows[0].document.steps,w.steps))throw Error('Correction workflow was not registered or has a different definition.');
+console.log(JSON.stringify({inserted:inserted.length,verified:w.id,status:rows[0].status,grantsChanged:0}));
