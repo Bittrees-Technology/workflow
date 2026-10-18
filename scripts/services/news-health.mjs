@@ -40,8 +40,9 @@ async function run(){
  let hub={ok:previous.hub?.ok??false,lastAcceptedAt:previous.hub?.lastAcceptedAt??null};
  // A single durable pending receipt retries before a newer receipt; no alert loss.
  let queued;try{queued=JSON.parse(await fs.readFile(root+'/pending.json','utf8'));}catch{}
+ if(queued&&Date.now()-Date.parse(queued.checkedAt)>1800000){queued=event;await write('pending.json',queued);}
  if(!queued&&(changed||recoveryActions.length||Date.now()-Date.parse(hub.lastAcceptedAt||0)>3600000)){queued=event;await write('pending.json',queued);}
- if(queued)try{const r=await fetch('https://workflow.bittrees.org/api/triggers/news-health',{method:'POST',headers:{authorization:'Bearer '+config.token,'content-type':'application/json'},body:JSON.stringify({...queued,checkedAt:event.checkedAt}),redirect:'error',signal:AbortSignal.timeout(15000)});if(!r.ok)throw Error('hub');const result=await r.json();if(!result.accepted)throw Error('hub');hub={ok:true,lastAcceptedAt:event.checkedAt};await fs.unlink(root+'/pending.json');if(JSON.stringify(queued.issues)!==JSON.stringify(event.issues))await write('pending.json',event);}catch{hub={...hub,ok:false};}
+ if(queued)try{const r=await fetch('https://workflow.bittrees.org/api/triggers/news-health',{method:'POST',headers:{authorization:'Bearer '+config.token,'content-type':'application/json'},body:JSON.stringify(queued),redirect:'error',signal:AbortSignal.timeout(15000)});if(!r.ok)throw Error('hub');const result=await r.json();if(!result.accepted)throw Error('hub');hub={ok:true,lastAcceptedAt:event.checkedAt};await fs.unlink(root+'/pending.json');if(JSON.stringify(queued.issues)!==JSON.stringify(event.issues))await write('pending.json',event);}catch{hub={...hub,ok:false};}
  const receipt={...event,owner:'Acer News operations',db,model,services,pendingAge,aiAdvice,hub};
  await write('latest.json',receipt);await fs.appendFile(root+'/'+event.checkedAt.slice(0,10)+'.jsonl',JSON.stringify(receipt)+'\n',{mode:0o600});
  console.log(JSON.stringify({state,issues,hubOk:hub.ok}));
