@@ -1,3 +1,4 @@
+import {receiveDaily} from '../lib/news-daily.mjs';
 import {receiveHealth} from '../lib/news-health.mjs';
 import {readProjectAdministration} from '../adapters/project-administration.mjs';
 import {receiveCorrection,assertCorrectionApproval} from '../lib/index-corrections.mjs';
@@ -38,6 +39,12 @@ export function createHandler({connect=()=>neon(process.env.DATABASE_URL),connec
  if(Buffer.byteLength(typeof req.body==='string'?req.body:JSON.stringify(req.body||{}))>18000)return send(413,{error:'Request too large.'});
  const payload=typeof req.body==='string'?JSON.parse(req.body):req.body;
  return send(200,await receiveCorrection(connect(),payload,process.env.INDEX_CORRECTIONS_REVIEWER));
+ }
+ if(route==='triggers/news-daily'){
+ if(req.method!=='POST')return send(405,{error:'Method not allowed.'});
+ if(!triggerAuthorized(req.headers.authorization,process.env.NEWS_BRIEFING_TRIGGER_SECRET))return send(401,{error:'Unauthorized.'});
+ if(Buffer.byteLength(typeof req.body==='string'?req.body:JSON.stringify(req.body||{}))>4000)return send(413,{error:'Request too large.'});
+ return send(200,await receiveDaily(connect(),typeof req.body==='string'?JSON.parse(req.body):req.body));
  }
  if(route==='triggers/news-health'){
  if(req.method!=='POST')return send(405,{error:'Method not allowed.'});

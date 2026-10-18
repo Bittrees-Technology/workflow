@@ -22,6 +22,8 @@ async function run(){
  const config=JSON.parse(await fs.readFile(process.env.HOME+'/.config/bittrees-news/alerts.json','utf8'));
  const write=async(name,v)=>{await fs.writeFile(root+'/'+name+'.tmp',JSON.stringify(v),{mode:0o600});await fs.rename(root+'/'+name+'.tmp',root+'/'+name);};
  let state={},receipt=null;try{state=JSON.parse(await fs.readFile(root+'/alerts-state.json','utf8'));}catch{}try{receipt=JSON.parse(await fs.readFile(root+'/latest.json','utf8'));}catch{}
+ // Daily reporting is separate from the health-monitor process.
+ try{const daily=JSON.parse(await fs.readFile('/srv/storage/bittrees-news-daily/latest.json','utf8'));if(!daily.ok||Date.now()-Date.parse(daily.checkedAt)>30*3600000)receipt={...(receipt||{}),issues:[...(receipt?.issues||[]),'daily_report_needs_attention']};}catch{}
  const now=Date.now(),event=planAlert(receipt,state,now,process.argv.includes('--activate'));
  if(!event){await write('alerts-latest.json',{checkedAt:new Date().toISOString(),ok:!state.uncertain,state:state.uncertain?'delivery_uncertain':'no_new_alert'});return;}
  if(now-event.createdAt>23*3600000){state.uncertain=true;await write('alerts-state.json',state);await write('alerts-latest.json',{checkedAt:new Date().toISOString(),ok:false,state:'delivery_uncertain'});throw Error('delivery_uncertain');}
