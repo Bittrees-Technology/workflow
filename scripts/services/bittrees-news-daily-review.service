@@ -1,0 +1,11 @@
+[Unit]
+Description=Opportunistic local AI review of the TBN daily report
+[Service]
+Type=oneshot
+UMask=0077
+ExecCondition=/srv/storage/bittrees-recovery/runtime/node /srv/storage/bittrees-news-daily/news-daily-report.mjs --pending-check
+ExecStartPre=/usr/bin/flock -w 600 -E 0 %h/.local/state/bittrees-news/inference.lock /usr/bin/true
+ExecStart=/usr/bin/flock -n /srv/storage/bittrees-news-daily/run.lock /srv/storage/bittrees-recovery/runtime/node /srv/storage/bittrees-news-daily/news-daily-report.mjs --review-only --scheduled-review
+TimeoutStartSec=780
+NoNewPrivileges=true
+Nice=19
