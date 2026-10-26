@@ -1,0 +1,18 @@
+# Public information only; authentication and authorization remain required.
+User-agent: *
+Allow: /about/
+Disallow: /api/
+Disallow: /admin
+Disallow: /account
+Disallow: /auth
+Disallow: /login
+Disallow: /session
+Disallow: /workspace
+Disallow: /workflows
+Disallow: /runs
+Disallow: /devices
+Disallow: /settings
+Disallow: /.well-known/
+Disallow: /*?*
+
+Sitemap: https://workflow.bittrees.org/sitemap.xml

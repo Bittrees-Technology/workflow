@@ -1,0 +1,12 @@
+# Bittrees Workflows
+
+> A permission-controlled hub for workflows across participating Bittrees projects.
+
+## Public information
+- [About Bittrees Workflows](https://workflow.bittrees.org/about/): overview of automated and human-managed workflows, process steps, progress, and role-based access.
+- [Bittrees Index](https://index.bittrees.org/): public directory of Bittrees projects.
+
+## Access boundaries
+The application requires sign-in and current permissions from Bittrees Roles. Authentication does not grant roles or execution authority. Workflow definitions, run history, evidence, account information and management controls are private and are not public discovery content. This file grants no access or action authority.
+
+This is discovery guidance, not an API specification or a statement that a workflow or local device is active.
