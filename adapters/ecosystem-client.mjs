@@ -6,9 +6,9 @@ export {ecosystemSubject};
  * @param {string[]} subjects
  * @param {{env?:Record<string,string|undefined>,fetcher?:typeof fetch,authenticatedWallet?:string|null,verifiedEmails?:{subject:string,email:string}[],reviewerCandidates?:string[]}} options
  */
-export async function ecosystemAccess(project,subjects,{env=process.env,fetcher=fetch,authenticatedWallet=null,verifiedEmails=[],reviewerCandidates}={}){
+export async function ecosystemAccess(project,subjects,{env=process.env,fetcher=fetch,authenticatedWallet=null,verifiedEmails=[],reviewerCandidates,includeRoleMetadata}={}){
  if(!ecosystemSources[project]||!env.ROLES_ECOSYSTEM_REQUEST_PRIVATE_KEY||!env.ROLES_ECOSYSTEM_DECISION_PUBLIC_KEY)throw Object.assign(Error('Shared Roles verification is unavailable'),{status:503});
- const request={version:1,project,source:ecosystemSources[project].host,audience:ECOSYSTEM_ENDPOINT,subjects:[...new Set(subjects)],authenticatedWallet,verifiedEmails,...(reviewerCandidates?{reviewerCandidates}:{}),issuedAt:Date.now(),requestId:randomUUID()};
+ const request={version:1,project,source:ecosystemSources[project].host,audience:ECOSYSTEM_ENDPOINT,subjects:[...new Set(subjects)],authenticatedWallet,verifiedEmails,...(includeRoleMetadata?{includeRoleMetadata:true}:{}),...(reviewerCandidates?{reviewerCandidates}:{}),issuedAt:Date.now(),requestId:randomUUID()};
  const signature=sign(null,Buffer.from(ecosystemRequestMessage(request)),env.ROLES_ECOSYSTEM_REQUEST_PRIVATE_KEY).toString('base64');
  const response=await fetcher(ECOSYSTEM_ENDPOINT,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({request,signature}),redirect:'error',cache:'no-store',signal:AbortSignal.timeout(12000)});
  if(!response.ok)throw Object.assign(Error('Shared Roles verification is unavailable'),{status:503});
