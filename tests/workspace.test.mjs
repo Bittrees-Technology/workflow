@@ -67,3 +67,12 @@ test('registry administrator can manage roles without private workflows or execu
   administrationProof={...administrationProof,actions:['project.admin'],expiresAt:Date.now()-1};assert.equal((await call(unrelated,'workspace')).data.me.projectAdministrator,false);
  }finally{administrationProof=null;}
 });
+test('registry role reviewer sees scoped role metadata and no private workflows or run evidence',async()=>{
+ administrationProof={enrolled:true,authoritative:true,actions:['role.roles-reviewer'],checkedAt:Date.now(),expiresAt:Date.now()+5000,request:{project:'workflow',authenticatedWallet:unrelated,subjects:[unrelated],includeRoleMetadata:true},roleTemplates:[{id:'11111111-1111-4111-8111-111111111111',name:'Scoped role review',description:'Metadata only',scope:'project:workflow',revision:1,baseRoleIds:['ecosystem.workflow.roles-reviewer']}]};
+ try{
+  const r=await call(unrelated,'workspace');assert.equal(r.status,200);assert.equal(r.data.me.projectAdministrator,false);assert.equal(r.data.me.admin,false);assert.equal(r.data.me.canPrepareProposal,false);assert.deepEqual(r.data.workflows,[]);assert.deepEqual(r.data.runs,[]);assert.deepEqual(r.data.me.permissions,[]);
+  assert.deepEqual(r.data.projectRoles.map(x=>x.project),['workflow']);assert.equal(r.data.projectRoles[0].canManage,false);assert.deepEqual(r.data.projectRoles[0].roles,[]);assert(r.data.projectRoles[0].policyRoles.some(x=>x.name==='Scoped role review'));
+  assert.equal((await call(unrelated,'authority/proposal','POST')).status,403);
+  administrationProof={...administrationProof,actions:[]};assert.deepEqual((await call(unrelated,'workspace')).data.projectRoles,[]);
+ }finally{administrationProof=null;}
+});

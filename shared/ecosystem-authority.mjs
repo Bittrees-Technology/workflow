@@ -4,7 +4,7 @@ import {canonical} from './signed-action.mjs';
 export const ECOSYSTEM_ENDPOINT='https://roles.bittrees.org/api/authority/ecosystem-decision';
 export const MAX_DECISION_AGE=5000;
 export const ecosystemSources={
- workflow:{host:'workflow.bittrees.org',roles:[]},
+ workflow:{host:'workflow.bittrees.org',roles:['roles-reviewer']},
  gov:{host:'gov.bittrees.org',roles:['admin','moderator','operations']},
  research:{host:'research.bittrees.org',roles:['executive','assistant','researcher','steward']},
  capital:{host:'capital.bittrees.org',roles:[]},
@@ -13,14 +13,15 @@ export const ecosystemSources={
  insights:{host:'insights.bittrees.org',roles:['administrator']},
  mercado:{host:'mercado.bittrees.org',roles:['owner','admin','dealer_manager','support','catalog_manager','offer_manager','vendor_manager']},
  mail:{host:'mail.bittrees.org',roles:['super_admin','mail_admin','auditor']},
- tld:{host:'bittrees-tld.vercel.app',roles:[]},mcp:{host:'mcp.bittrees.org',roles:[]},
- ai:{host:'ai.bittrees.org',roles:[]},roles:{host:'roles.bittrees.org',roles:['directory-viewer']},
+ tld:{host:'bittrees-tld.vercel.app',roles:[]},mcp:{host:'mcp.bittrees.org',roles:['operations-viewer']},
+ ai:{host:'ai.bittrees.org',roles:['operations-viewer']},wallet:{host:'wallet.bittrees.org',roles:['operations-viewer']},chat:{host:'chat.bittrees.org',roles:['operations-viewer']},roles:{host:'roles.bittrees.org',roles:['directory-viewer']},
+ agent:{host:'agent.bittrees.org',roles:['operations-viewer']},verse:{host:'verse.bittrees.org',roles:['operations-viewer']},
  bounties:{host:'bounties.bittrees.org',roles:['moderator']},
 };
 export const scopeFor=project=>'ecosystem.'+project;
 export const resourceFor=project=>'project:'+project;
 const legacyActions={gov:['community.roles.manage','community.moderation.manage','rooms.manage','rooms.propose'],research:['community.roles.manage','community.moderation.manage','rooms.manage','rooms.propose'],capital:['snapshot.refresh'],roles:['directory.read']};
-export const actionsFor=project=>[...(legacyActions[project]||[]),'project.admin','tier.partner','tier.junior-partner','tier.associate',...ecosystemSources[project].roles.map(role=>'role.'+role.replaceAll('_','-'))];
+export const actionsFor=project=>[...(project==='research'?['research.credentials.define','research.credentials.assign']:[]),...(legacyActions[project]||[]),'project.admin','tier.partner','tier.junior-partner','tier.associate',...ecosystemSources[project].roles.map(role=>'role.'+role.replaceAll('_','-'))];
 export const ecosystemRequestMessage=r=>'Bittrees ecosystem authority request v1\n'+canonical(r);
 export const ecosystemDecisionMessage=d=>'Bittrees ecosystem authority decision v1\n'+canonical(d);
 export function verifyEcosystemSignature(message,signature,pem){
@@ -41,5 +42,6 @@ export function verifyEcosystemDecision(envelope,request,pem,now=Date.now()){
  if(d.unavailableTiers!==undefined&&(!Array.isArray(d.unavailableTiers)||new Set(d.unavailableTiers).size!==d.unavailableTiers.length||d.unavailableTiers.some(a=>!['tier.partner','tier.junior-partner','tier.associate'].includes(a)||d.actions.includes(a))))throw Error('Invalid tier availability');
  if(request.reviewerCandidates&&(!Array.isArray(d.reviewers)||new Set(d.reviewers).size!==d.reviewers.length||d.reviewers.some(w=>!request.reviewerCandidates.includes(w))||(!d.authoritative&&d.reviewers.length)))throw Error('Invalid reviewer routing');
  if(!request.reviewerCandidates&&d.reviewers!==undefined)throw Error('Unrequested reviewer routing');
+ if(d.roleTemplates!==undefined&&(!request.includeRoleMetadata||request.project!=='workflow'||!d.authoritative||!d.actions.some(a=>['project.admin','role.roles-reviewer'].includes(a))||!Array.isArray(d.roleTemplates)||d.roleTemplates.length>300||d.roleTemplates.some(t=>!t||Object.keys(t).some(k=>!['id','name','description','scope','revision','baseRoleIds'].includes(k))||typeof t.id!=='string'||!/^[a-f0-9-]{36}$/.test(t.id)||typeof t.name!=='string'||!t.name.length||t.name.length>100||typeof t.description!=='string'||t.description.length>500||t.scope!=='project:workflow'||!Number.isSafeInteger(t.revision)||t.revision<1||!Array.isArray(t.baseRoleIds)||!t.baseRoleIds.length||t.baseRoleIds.length>20||t.baseRoleIds.some(id=>id!=='ecosystem.workflow.roles-reviewer'))))throw Error('Invalid scoped role metadata');
  return d;
 }
