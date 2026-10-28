@@ -13,11 +13,11 @@ await new Promise(r=>server.listen(0,'127.0.0.1',r));
 let browser,page;
 try{
  browser=await chromium.launch({headless:true});page=await browser.newPage({viewport:{width:1280,height:960}});
- const identity='synthetic-role-holder@example.invalid',scopeId='scope:'+'a'.repeat(64),workflows=[],runs=[],requests=[];let revoked=false;
+ const identity='synthetic-role-holder@example.invalid',scopeId='scope:'+'a'.repeat(64),workflows=[],runs=[],requests=[];let revoked=false,unavailable=false;
  await page.route('**/api/**',async route=>{
   const req=route.request(),url=new URL(req.url()),path=url.pathname.replace('/api/',''),body=req.postDataJSON();let data={};
   if(path==='workspace')data={me:{identity,policyActive:true,workflowAuthorityActive:true,admin:false,managedProjects:[],permissions:[],canReadRuns:false},workflows:[],sources:[],projectRoles:[],runs:[]};
-  else if(path==='own/workspace')data={scopes:!revoked&&url.searchParams.get('project')==='crm'?[{id:scopeId,project:'crm',roleId:'researcher',name:'Researcher',expiresAt:Date.now()+4900}]:[],workflows:revoked?[]:workflows,runs:revoked?[]:runs,reason:revoked?'scope-denied':'current-role'};
+  else if(path==='own/workspace')data=unavailable?{scopes:[],workflows:[],runs:[],reason:'source-unavailable'}:{scopes:!revoked&&url.searchParams.get('project')==='crm'?[scopeId,'scope:'+'b'.repeat(64)].map(id=>({id,project:'crm',roleId:'researcher',name:'Researcher',expiresAt:Date.now()+4900})):[],workflows:revoked?[]:workflows,runs:revoked?[]:runs,reason:revoked?'scope-denied':'current-role'};
   else if(path==='own/create'){
    requests.push({path,body});assert.equal(body.project,'crm');assert.equal(body.scopeId,scopeId);assert.deepEqual(body.workflow.roles,['Researcher']);assert.equal(body.workflow.control,'hub');assert.ok(body.operationId);assert.ok(body.workflow.steps.every(s=>s.role==='Researcher'&&s.mode==='human'));
    workflows.push({...body.workflow,id:'own:synthetic-workflow',status:'active',revision:1,ownership:{owner:identity,project:'crm',scopeId,roleId:'researcher'}});data={id:workflows[0].id};
@@ -36,6 +36,9 @@ try{
  await page.getByLabel('Workflow project',{exact:true}).fill('crm');await page.getByRole('button',{name:'Check my roles',exact:true}).click();
  await page.getByRole('button',{name:'Build a workflow',exact:true}).click();
  const form=page.getByRole('form',{name:'Build my workflow'});
+ await form.getByLabel('Use my role',{exact:true}).waitFor();
+ assert.deepEqual(await form.getByLabel('Use my role',{exact:true}).locator('option').allTextContents(),['Researcher · aaaaaaaaaaaa','Researcher · bbbbbbbbbbbb']);
+ await form.getByLabel('Use my role',{exact:true}).selectOption('scope:'+'b'.repeat(64));assert.equal(await form.getByLabel('Use my role',{exact:true}).inputValue(),'scope:'+'b'.repeat(64));await form.getByLabel('Use my role',{exact:true}).selectOption(scopeId);
  await form.getByLabel('Workflow name',{exact:true}).fill('My evidence review');await form.getByLabel('What does it do?',{exact:true}).fill('Review sources and record evidence within my assigned role.');
  await form.getByLabel('Step 1 name',{exact:true}).fill('Review evidence');await form.getByLabel('Instructions for step 1',{exact:true}).fill('Read and record the source evidence.');
  await form.getByRole('button',{name:'Add step',exact:true}).click();await form.getByLabel('Step 2 name',{exact:true}).fill('Record conclusion');await form.getByLabel('Instructions for step 2',{exact:true}).fill('Record the reviewed conclusion.');
@@ -48,7 +51,8 @@ try{
  await page.getByRole('button',{name:'Pause workflow',exact:true}).click();await page.getByRole('button',{name:'Resume workflow',exact:true}).waitFor();assert.ok(await page.getByRole('button',{name:'Start workflow',exact:true}).isDisabled());
  await page.getByRole('button',{name:'Resume workflow',exact:true}).click();await page.getByRole('button',{name:'Pause workflow',exact:true}).waitFor();
  if(out){await page.screenshot({path:resolve(out,'workflow-and-run.png'),fullPage:true});await page.setViewportSize({width:390,height:844});assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),'Mobile viewport must not overflow horizontally');await page.screenshot({path:resolve(out,'mobile.png'),fullPage:true});await page.setViewportSize({width:1280,height:960});}
- revoked=true;await page.getByRole('button',{name:'Check my roles',exact:true}).click();await page.getByRole('heading',{name:'No eligible role in this project',exact:true}).waitFor();assert.equal(await page.getByRole('heading',{name:'My evidence review',exact:true}).count(),0);assert.equal(await page.getByRole('button',{name:'Build a workflow',exact:true}).count(),0);
+ revoked=true;await page.getByRole('button',{name:'Check my roles',exact:true}).click();await page.getByRole('heading',{name:'No verified role for building workflows',exact:true}).waitFor();assert.equal(await page.getByRole('heading',{name:'My evidence review',exact:true}).count(),0);assert.equal(await page.getByRole('button',{name:'Build a workflow',exact:true}).count(),0);
+ unavailable=true;await page.getByRole('button',{name:'Check my roles',exact:true}).click();await page.getByRole('heading',{name:'Role verification is temporarily unavailable',exact:true}).waitFor();assert.equal(await page.getByRole('heading',{name:'No verified role for building workflows',exact:true}).count(),0);assert.equal(await page.getByRole('button',{name:'Build a workflow',exact:true}).count(),0);
  assert.deepEqual(requests.map(r=>r.path),['own/create','own/start','own/update','own/status','own/status']);
- console.log(JSON.stringify({passed:true,checks:['project selection','scoped builder','role-bound steps','create and start','completion evidence','pause and resume','revocation clears private UI','desktop and mobile layout'],mutations:requests.length}));
+ console.log(JSON.stringify({passed:true,checks:['project selection','scoped builder','same-name private scopes can be distinguished and selected','role-bound steps','create and start','completion evidence','pause and resume','revocation clears private UI','source outage clears authority without claiming roles are absent','desktop and mobile layout'],mutations:requests.length}));
 }catch(error){if(out&&page){await mkdir(out,{recursive:true});await page.screenshot({path:resolve(out,'failure.png'),fullPage:true});console.error((await page.locator('body').innerText()).slice(0,5000));}throw error;}finally{await browser?.close();await new Promise(r=>server.close(r));}
