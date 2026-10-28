@@ -13,7 +13,7 @@ const Badge=({kind,children})=><span className={'badge '+(kind||'')}>{children}<
 function App(){
  const [deviceConnection,setDeviceConnection]=useState('');
  const [sources,setSources]=useState([]),[items,setItems]=useState([]),[me,setMe]=useState(null),[runs,setRuns]=useState([]),[projectRoles,setProjectRoles]=useState([]),[loaded,setLoaded]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState(''),[busy,setBusy]=useState(false),[section,setSection]=useState('workflows'),[type,setType]=useState('all'),[role,setRole]=useState(new URLSearchParams(location.search).get('role')||''),[site,setSite]=useState(new URLSearchParams(location.search).get('site')||''),[query,setQuery]=useState(''),[status,setStatus]=useState('all'),[sort,setSort]=useState('name'),[selected,setSelected]=useState(null),[modal,setModal]=useState(null),[remove,setRemove]=useState(null);
-useSharedSignIn(me?.identity || null);
+useSharedSignIn(me?.identity || null, loaded);
  const operationIds=useRef({}),walletChanged=useRef(false);
  const clearPrivate=()=>{setSources([]);setItems([]);setRuns([]);setProjectRoles([]);setSelected(null);};
  const load=async()=>{try{const c=await api('workspace'),m=c.me;setMe(m);if(!m.identity){clearPrivate();setLoaded(true);return {m};}setItems(c.workflows);setSources(c.sources||[]);setProjectRoles(c.projectRoles||[]);setRuns(c.runs||[]);setLoaded(true);return {c,m};}catch(e){clearPrivate();setMe(current=>current?{identity:current.identity,permissions:[],managedProjects:[],admin:false}:null);setLoaded(true);throw e;}};
