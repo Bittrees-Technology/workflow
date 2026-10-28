@@ -17,7 +17,7 @@ test('central device queue completes ordered steps exactly once, retains evidenc
  const args=()=>({connectionId:id,workflowId:w.id,operationId:randomUUID()});
  const envelope=(operation,a)=>{
  const request={version:1,source:'mcp.bittrees.org',audience:'https://roles.bittrees.org/api/authority/mcp-decision',requestId:randomUUID(),principal,credentialId:'c'.repeat(64),delegationId:randomUUID(),tenant:'t',workspace:'w',project:'workflow',resource:'workflow:'+w.id,action:'workflow:'+operation,operationId:a.operationId,stage:'execute',parametersDigest:createHash('sha256').update(canonical({tool:'workflow_'+operation,arguments:a})).digest('hex'),issuedAt:Date.now()};
- const decision={version:1,issuer:'https://roles.bittrees.org',audience:'https://mcp.bittrees.org',request,allowed:true,requiresSourceAuthorization:true,checkedAt:Date.now(),expiresAt:Date.now()+5000};
+ const signedAt=Date.now(),decision={version:1,issuer:'https://roles.bittrees.org',audience:'https://mcp.bittrees.org',request,allowed:true,requiresSourceAuthorization:true,checkedAt:signedAt,expiresAt:signedAt+5000};
  return {operation,arguments:a,decision:{decision,signature:sign(null,Buffer.from(decisionMessage(decision)),keys.privateKey).toString('base64')}};
  };
  const call=(op,a)=>deviceCall(sql,{authorization:'Bearer '+token},envelope(op,a),{token,decisionKey,refreshAuthority:async()=>{}});

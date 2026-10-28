@@ -1,4 +1,6 @@
 import {deviceCall,grantDevice,startDeviceRun,deviceWorkerEnabled} from '../lib/device-worker.mjs';
+import {createOwnedWorkflows,isOwnedWorkflow} from '../lib/owned-workflows.mjs';
+import {readScopedAuthority} from '../adapters/personal-authority.mjs';
 import {receiveDaily} from '../lib/news-daily.mjs';
 import {receiveHealth} from '../lib/news-health.mjs';
 import {readProjectAdministration} from '../adapters/project-administration.mjs';
@@ -20,7 +22,7 @@ const hash=v=>createHash('sha256').update(v).digest('hex'),origin=()=>process.en
 const cookie=(req,name)=>String(req.headers.cookie||'').split(';').map(x=>x.trim()).find(x=>x.startsWith(name+'='))?.slice(name.length+1)||'';
 const setCookie=(res,name,value,age)=>res.setHeader('Set-Cookie',`${name}=${value}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${age}`);
 const uuid=v=>typeof v==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(v);
-export function createHandler({connect=()=>neon(process.env.DATABASE_URL),connectAuthority=()=>process.env.ROLES_DATABASE_URL?neon(process.env.ROLES_DATABASE_URL):null,fetcher=fetch,sources=readSources,readAdministration=readProjectAdministration}={}){return async function handler(req,res){
+export function createHandler({connect=()=>neon(process.env.DATABASE_URL),connectAuthority=()=>process.env.ROLES_DATABASE_URL?neon(process.env.ROLES_DATABASE_URL):null,fetcher=fetch,sources=readSources,readAdministration=readProjectAdministration,readPersonalAuthority=readScopedAuthority}={}){return async function handler(req,res){
  res.setHeader('Cache-Control','no-store');res.setHeader('X-Robots-Tag','noindex');
  const send=(status,body)=>res.status(status).json(body);
  try{
@@ -106,6 +108,15 @@ export function createHandler({connect=()=>neon(process.env.DATABASE_URL),connec
  await establish(p.address.toLowerCase());return send(200,{ok:true});}
  const [session]=await sql`SELECT identity,expires_at,authenticated_at FROM workflow_sessions WHERE hash=${hash(cookie(req,'__Host-workflow'))} AND expires_at>now()`;const actor=session?.identity;
  if(!actor){if(route==='me'&&req.method==='GET')return send(200,{identity:null});if(route==='workspace'&&req.method==='GET')return send(200,{me:{identity:null},workflows:[],sources:[],projectRoles:[],runs:[]});throw fail('Sign in with Ethereum or email to continue.',401);}
+ if(route.startsWith('own/')){
+  const own=createOwnedWorkflows({sql,readAuthority:readPersonalAuthority,fetcher});
+  if(route==='own/workspace'&&req.method==='GET'){await limit('personal-role-checks:'+actor,60);return send(200,await own.workspace(actor,new URL(req.url,origin()).searchParams.get('project')||'workflow'));}
+  if(req.method!=='POST')throw fail('Not found.',404);
+  await limit('writes',120);
+  const action={'own/create':'create','own/status':'status','own/start':'start','own/update':'update'}[route];
+  if(!action)throw fail('Not found.',404);
+  return send(200,await own[action](actor,b));
+ }
  if(route==='auth/logout'&&req.method==='POST'){await sql`DELETE FROM workflow_sessions WHERE hash=${hash(cookie(req,'__Host-workflow'))}`;setCookie(res,'__Host-workflow','',0);suppressSso(res,origin());return send(200,{ok:true});}
  if(route==='devices'&&req.method==='GET'){if(!deviceWorkerEnabled())return send(200,{enabled:false,devices:[]});return send(200,{enabled:true,devices:await sql`SELECT id,principal,workflow_id,label,expires_at,revoked_at FROM workflow_devices WHERE owner=${actor} ORDER BY created_at DESC LIMIT 100`});}
  if(route==='devices/grant'&&req.method==='POST'){
@@ -124,7 +135,7 @@ export function createHandler({connect=()=>neon(process.env.DATABASE_URL),connec
  // Workspace and catalogue reads consume source-owned metadata. Hub writes select their
  // own record below; session permissions and hub history use hub definitions.
  // Keep current authority checks per request, without a cross-user data cache.
- const stored=req.method==='GET'&&['me','catalogue','runs','workspace'].includes(route)?await definitions(sql,true):[];
+ const stored=req.method==='GET'&&['me','catalogue','runs','workspace'].includes(route)?(await definitions(sql,true)).filter(w=>!isOwnedWorkflow(w)):[];
  const synced=req.method==='GET'&&['catalogue','workspace'].includes(route)?await sources(context):{workflows:[],sources:[]};
  const items=[...stored,...synced.workflows];
  const visible=items.filter(w=>w.status!=='removed'&&canViewWorkflow(p,context,w));
@@ -158,6 +169,7 @@ export function createHandler({connect=()=>neon(process.env.DATABASE_URL),connec
  if(!rows.length)throw fail('Roles has not granted workflow administration.',403);return send(200,{id});}
  const [record]=await sql`SELECT id,document,status,revision FROM workflow_definitions WHERE id=${String(b.workflowId||'')} AND status<>'removed'`;if(!record)throw fail('Workflow not found.',404);
  const w={...record.document,id:record.id,status:record.status,revision:record.revision};
+ if(isOwnedWorkflow(w))throw fail('Workflow not found.',404);
  if(!canViewWorkflow(p,context,w))throw fail('Workflow not found.',404);
  if(route==='workflows/status'){
  if(!['active','paused','removed'].includes(b.status)||!Number.isInteger(b.revision))throw fail('Choose a valid status and current revision.');
