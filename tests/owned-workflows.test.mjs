@@ -62,6 +62,17 @@ test('database denies a proof expiring after server verification but before the 
  const late=createOwnedWorkflows({sql:lateSql,readAuthority});await assert.rejects(late.create(actor,input()),e=>e.status===409);
  sql.query=async(q,v)=>(await db.query(q,v)).rows;
 });
+test('a recreated membership with the same role cannot revive its prior workflows or history',async()=>{
+ const before=(await db.query('SELECT revision,document FROM workflow_runs WHERE id=$1',[runId])).rows[0];
+ intercept=d=>{d.scopes[0].id='scope:'+'d'.repeat(64);};
+ try{
+  const snapshot=await service.workspace(actor,'crm');assert.deepEqual(snapshot.workflows,[]);assert.deepEqual(snapshot.runs,[]);
+  await assert.rejects(service.start(actor,body(id)),e=>e.status===403);
+  await assert.rejects(service.status(actor,body(id,{status:'paused',revision:1})),e=>e.status===403);
+  await assert.rejects(service.update(actor,body(id,{runId,revision:1,action:'complete',stepIndex:0,note:'Recreated membership'})),e=>e.status===403);
+  assert.deepEqual((await db.query('SELECT revision,document FROM workflow_runs WHERE id=$1',[runId])).rows[0],before);
+ }finally{intercept=null;}
+});
 test('ordered steps, definition pause, optimistic revisions and preserved evidence work for the owner',async()=>{
  await assert.rejects(service.update(actor,body(id,{runId,revision:1,action:'complete',stepIndex:1,note:'Too early'})),e=>e.status===409);
  await service.update(actor,body(id,{runId,revision:1,action:'complete',stepIndex:0,note:'Evidence checked'}));

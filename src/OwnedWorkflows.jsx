@@ -44,7 +44,7 @@ export default function OwnedWorkflows({identity}){
   </form>
   <p className="help">Build workflows using your current role in the selected project. Only you can view or change these workflows and their run history. Source apps keep their own permissions and approvals.</p>
   {error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
-  {!loaded?<p role="status">Checking your roles…</p>:data.reason==='policy-pending'?<div className="control-note"><h2>Personal workflows await activation</h2><p>The Roles policy for building workflows under your own role needs controller approval. Your existing project access is unchanged.</p><a href="https://roles.bittrees.org/authority">Open Roles authority</a></div>:scopes.length===0&&!error?<div className="empty"><h2>No eligible role in this project</h2><p>Choose another project or check your current assignments in Bittrees Roles.</p><a href="https://roles.bittrees.org/role-inventory">View Roles</a></div>:null}
+  {!loaded?<p role="status">Checking your roles…</p>:data.reason==='policy-pending'?<div className="control-note"><h2>Personal workflows await activation</h2><p>The Roles policy for building workflows under your own role needs controller approval. Your existing project access is unchanged.</p><a href="https://roles.bittrees.org/authority">Open Roles authority</a></div>:data.reason==='source-unavailable'?<div className="control-note" role="status"><h2>Role verification is temporarily unavailable</h2><p>Your project's current permissions could not be checked. Check your roles again before building or running a workflow.</p></div>:scopes.length===0&&!error?<div className="empty"><h2>No verified role for building workflows</h2><p>Roles did not confirm a workflow-building scope for this project. App-local roles may still need to be connected. Your existing app access is unchanged.</p><a href="https://roles.bittrees.org/role-inventory">View Roles</a></div>:null}
   {scopes.length>0&&<>
    <button className="primary" disabled={busy} onClick={()=>setEditing(!editing)}>{editing?'Close builder':'Build a workflow'}</button>
    {editing&&<OwnedBuilder key={project} scopes={scopes} busy={busy} submit={body=>act('create',body,()=>setEditing(false))}/>}
@@ -74,9 +74,15 @@ export default function OwnedWorkflows({identity}){
 function OwnedBuilder({scopes,busy,submit}){
  const [scopeId,setScopeId]=useState(scopes[0]?.id||''),[name,setName]=useState(''),[description,setDescription]=useState(''),[kind,setKind]=useState('human'),[steps,setSteps]=useState([{title:'',description:''}]);
  const scope=scopes.find(s=>s.id===scopeId),label=scope?.name.trim().slice(0,60)||'';
+ const scopeLabel=s=>{
+  const peers=scopes.filter(other=>other.name===s.name);
+  if(peers.length===1)return s.name;
+  const short=s.id.slice(6,18),collision=peers.some(other=>other.id!==s.id&&other.id.slice(6,18)===short);
+  return s.name+' · '+(collision?s.id.slice(6):short);
+ };
  const change=(i,key,value)=>setSteps(steps.map((s,j)=>i===j?{...s,[key]:value}:s));
  return <form className="run-card owned-builder" aria-label="Build my workflow" onSubmit={e=>{e.preventDefault();if(scope)submit({scopeId,project:scope.project,workflow:{name,description,site:scope.project,roles:[label],control:'hub',kind,...(kind==='automated'?{adapter:'roles-health'}:{}),steps:steps.map(s=>({...s,role:label,mode:kind}))}});}}>
-  <label>Use my role<select value={scopeId} disabled={busy} onChange={e=>setScopeId(e.target.value)}>{scopes.map(s=><option key={s.id} value={s.id}>{s.name}</option>)}</select></label>
+  <label>Use my role<select aria-label="Use my role" value={scopeId} disabled={busy} onChange={e=>setScopeId(e.target.value)}>{scopes.map(s=><option key={s.id} value={s.id}>{scopeLabel(s)}</option>)}</select></label>
   {!scope&&<p role="alert">This role is no longer available. Check your current roles again.</p>}
   <label>Workflow name<input required minLength={3} maxLength={120} value={name} onChange={e=>setName(e.target.value)} disabled={busy}/></label>
   <label>What does it do?<textarea required minLength={10} maxLength={1200} value={description} onChange={e=>setDescription(e.target.value)} disabled={busy}/></label>

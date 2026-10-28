@@ -33,3 +33,17 @@ test('valid signed policy-pending denials are preserved for the UI without creat
  tamper=d=>{d.allowed=false;d.authoritative=false;d.reason='policy-pending';d.scopes=[];};
  try{const d=await readScopedAuthority(identity,input,{env,fetcher,now:()=>now});assert.equal(d.allowed,false);assert.equal(d.reason,'policy-pending');assert.deepEqual(d.scopes,[]);}finally{tamper=null;}
 });
+const nativeScope=d=>Object.assign(d.scopes[0],{roleId:'native.crm.workspace.viewer',name:'CRM workspace viewer · opaque-ref',provenance:[{source:'native-app',action:'workflow.personal.qualify',resource:'workspace:'+'a'.repeat(64)+':membership:'+'b'.repeat(64)+':restrictions:'+'c'.repeat(64)}]});
+test('a verified native workspace role qualifies only for the same bounded owner workflow capabilities',async()=>{
+ tamper=nativeScope;
+ try{
+  const d=await readScopedAuthority(identity,input,{env,fetcher,now:()=>now});assert.equal(d.allowed,true);assert.equal(d.scopes[0].roleId,'native.crm.workspace.viewer');
+  assert.equal(d.ownerOnly,true);assert.equal(d.grantsSourceAuthority,false);assert.equal(d.schedulesAllowed,false);assert.deepEqual(d.executionAdapters,['human','roles-health']);
+ }finally{tamper=null;}
+});
+test('signed native provenance cannot substitute another project, role or source capability',async()=>{
+ for(const change of [s=>s.roleId='native.autonote.workspace.viewer',s=>s.roleId='native.crm.workspace.superadmin',s=>s.provenance[0].action='crm.records.write',s=>s.provenance[0].resource='workspace:private-name',s=>s.provenance[0].source='observed-role-feed']){
+  tamper=d=>{nativeScope(d);change(d.scopes[0]);};
+  try{await assert.rejects(readScopedAuthority(identity,input,{env,fetcher,now:()=>now}),e=>e.status===503);}finally{tamper=null;}
+ }
+});
