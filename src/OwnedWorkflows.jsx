@@ -1,3 +1,4 @@
+import RunBoard from './RunBoard.jsx';
 import React,{useEffect,useRef,useState} from 'react';
 import {startVisiblePolling} from '../lib/visible-polling.mjs';
 import {sites} from '../lib/sites.mjs';
@@ -57,8 +58,8 @@ export default function OwnedWorkflows({identity}){
      <details><summary>Remove workflow</summary><p>Remove this definition and cancel its pending runs. Saved evidence is retained.</p><button className="danger" disabled={busy} onClick={()=>act('status',{workflowId:w.id,revision:w.revision,status:'removed'})}>Confirm removal</button></details>
     </div>
    </article>)}</div>
-   <h2>My run history</h2>{!data.runs.length&&<p>No runs yet. Start one of your workflows to follow its progress.</p>}
-   <div className="run-list">{data.runs.map(r=>{
+   <h2>My work activity</h2>{!data.runs.length&&<p>No runs yet. Start one of your workflows to follow its progress.</p>}
+   <RunBoard runs={data.runs} workflows={data.workflows} renderRun={r=>{
     const next=r.steps.findIndex(s=>s.status!=='completed'),w=data.workflows.find(w=>w.id===r.workflowId),body={workflowId:r.workflowId,runId:r.id,revision:r.revision};
     return <article className="run-card" key={r.id}><div className="run-heading"><h3>{r.name}</h3><span className="badge">{r.status}</span></div>
      <ol className="steps">{r.steps.map((s,i)=><li key={i}><span className="step-number">{i+1}</span><div><h4>{s.title}</h4><p>{s.note||s.description}</p><small>{s.status}</small>
@@ -66,7 +67,7 @@ export default function OwnedWorkflows({identity}){
      </div></li>)}</ol>
      {['running','paused'].includes(r.status)&&<div className="run-actions">{r.kind==='human'&&<button disabled={busy||w?.status!=='active'} onClick={()=>act('update',{...body,action:r.status==='running'?'pause':'resume'})}>{r.status==='running'?'Pause run':'Resume run'}</button>}<button disabled={busy} onClick={()=>act('update',{...body,action:'cancel'})}>Cancel run</button></div>}
     </article>;
-   })}</div>
+   }}/>
   </>}
  </section>;
 }
