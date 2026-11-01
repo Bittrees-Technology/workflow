@@ -46,4 +46,21 @@ test('explicit mode denies inherited grants in SQL writes while preserving expli
  isolated.grants[0].id='explicit-controller-approved';await db.query('UPDATE roles_authority_policies SET document=$1',[isolated]);assert.equal((await guarded()).rows.length,1);
  isolated.grants=[];await db.query('UPDATE roles_authority_policies SET document=$1',[isolated]);assert.equal((await guarded()).rows.length,0);
 });
+test('authority deadline uses the longest matching grant capped by policy expiry',async()=>{
+ const original=(await db.query('SELECT document FROM roles_authority_policies')).rows[0].document;
+ const at=Date.now(),iso=ms=>new Date(at+ms).toISOString();
+ const policy={...structuredClone(p),expiresAt:iso(600000),roles:[{id:'operator',scope:'workflow',authentication:'wallet',actions:['workflow.execute']},{id:'viewer',scope:'workflow',authentication:'wallet',actions:['workflow.view']}],grants:[
+  {role:'operator',principal:actor,resources:['specific'],expiresAt:iso(60000)},
+  {role:'operator',principal:actor,resources:['specific'],expiresAt:iso(120000)},
+  {role:'viewer',principal:actor,resources:['specific'],expiresAt:iso(500000)},
+  {role:'operator',principal:actor,resources:['other'],expiresAt:iso(500000)},
+  {role:'operator',principal:'0x'+'b'.repeat(40),resources:['specific'],expiresAt:iso(500000)}
+ ]};
+ try{
+  await db.query('UPDATE roles_authority_policies SET document=$1',[policy]);
+  assert.equal(new Date((await guarded(actor,'workflow.execute','specific')).rows[0].expires_at).getTime(),at+120000);
+  policy.expiresAt=iso(90000);await db.query('UPDATE roles_authority_policies SET document=$1',[policy]);
+  assert.equal(new Date((await guarded(actor,'workflow.execute','specific')).rows[0].expires_at).getTime(),at+90000);
+ }finally{await db.query('UPDATE roles_authority_policies SET document=$1',[original]);}
+});
 test.after(async()=>db.close());
