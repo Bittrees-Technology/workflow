@@ -14,6 +14,7 @@ import {accessSnapshot,projectAdministrator,canViewWorkflow,canExecute,canReadRu
 import {sites,validProjectId} from '../lib/sites.mjs';
 import {workflowProposal} from '../lib/proposal.mjs';
 import {neon} from '@neondatabase/serverless';
+import {boundedSql} from '../lib/bounded-sql.mjs';
 import {createHash,randomBytes,randomUUID,randomInt,timingSafeEqual} from 'node:crypto';
 import {createPublicClient,http} from 'viem';import {mainnet} from 'viem/chains';import {parseSiweMessage} from 'viem/siwe';
 import {definition,advance,fail,admin,allowed} from '../lib/model.mjs';import {authorityCte,currentPolicy,definitions} from '../lib/storage.mjs';
@@ -22,7 +23,7 @@ const hash=v=>createHash('sha256').update(v).digest('hex'),origin=()=>process.en
 const cookie=(req,name)=>String(req.headers.cookie||'').split(';').map(x=>x.trim()).find(x=>x.startsWith(name+'='))?.slice(name.length+1)||'';
 const setCookie=(res,name,value,age)=>res.setHeader('Set-Cookie',`${name}=${value}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${age}`);
 const uuid=v=>typeof v==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(v);
-export function createHandler({connect=()=>neon(process.env.DATABASE_URL),connectAuthority=()=>process.env.ROLES_DATABASE_URL?neon(process.env.ROLES_DATABASE_URL):null,fetcher=fetch,sources=readSources,readAdministration=readProjectAdministration,readPersonalAuthority=readScopedAuthority}={}){return async function handler(req,res){
+export function createHandler({connect=()=>boundedSql(neon(process.env.DATABASE_URL)),connectAuthority=()=>process.env.ROLES_DATABASE_URL?boundedSql(neon(process.env.ROLES_DATABASE_URL)):null,fetcher=fetch,sources=readSources,readAdministration=readProjectAdministration,readPersonalAuthority=readScopedAuthority}={}){return async function handler(req,res){
  res.setHeader('Cache-Control','no-store');res.setHeader('X-Robots-Tag','noindex');
  const send=(status,body)=>res.status(status).json(body);
  try{
