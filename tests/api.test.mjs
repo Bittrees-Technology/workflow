@@ -41,14 +41,17 @@ test('revoked authority blocks replay and holds an in-flight receipt for review 
 });
 test('removal cancels open runs, hides definitions and keeps historical runs',async()=>{const r=await call('runs/start',{workflowId,operationId:randomUUID()});assert.equal((await call('workflows/status',{workflowId,revision:3,status:'removed'})).status,200);assert.equal((await call('catalogue')).data.workflows.some(w=>w.id===workflowId),false);const history=(await call('runs')).data.runs;assert.equal(history.find(x=>x.id===r.data.id).status,'cancelled');assert.equal(history.find(x=>x.id===runId).status,'completed');});
 test('wallet challenges are host-bound, signed and single-use',async()=>{const account=privateKeyToAccount(generatePrivateKey());const nonce=await call('auth/nonce',{}, {cookie:''});const cookie=nonce.headers['Set-Cookie'].split(';')[0];const issuedAt=new Date();const message=createSiweMessage({address:account.address,domain:nonce.data.domain,uri:nonce.data.uri,chainId:1,version:'1',nonce:nonce.data.nonce,issuedAt,expirationTime:new Date(Date.now()+240000)});const signature=await account.signMessage({message});const r=await call('auth/wallet',{message,signature},{cookie});assert.equal(r.status,200);assert.ok(r.headers['Set-Cookie'].includes('HttpOnly; Secure; SameSite=Lax; Path=/'));assert.equal((await call('auth/wallet',{message,signature},{cookie})).status,401);});
-test('publishing device support does not activate registration, execution or gateway calls',async()=>{
+test('local AI definitions can be prepared while device grants and execution stay disabled',async()=>{
  assert.equal((await call('me')).data.deviceWorkerEnabled,false);
  assert.deepEqual((await call('devices')).data,{enabled:false,devices:[]});
  assert.equal((await call('devices/grant',{confirmed:true})).status,503);
  assert.equal((await call('device/call',{})).status,503);
  const local={...input,kind:'automated',adapter:'local-ai',steps:[{...input.steps[0],mode:'automated'}]};
- assert.equal((await call('workflows/create',{workflow:local})).status,503);
- const id=randomUUID();await db.query('INSERT INTO workflow_definitions(id,document) VALUES($1,$2)',[id,{...local,id}]);
+ const prepared=await call('workflows/create',{workflow:local});assert.equal(prepared.status,200);const id=prepared.data.id;
+ const saved=(await db.query('SELECT document FROM workflow_definitions WHERE id=$1',[id])).rows[0];assert.equal(saved.document.adapter,'local-ai');
+ assert.equal((await call('workflows/create',{workflow:local},{cookie:''})).status,401);
+ await db.query('UPDATE roles_authority_policies SET document=$1',[{...policy,suspensions:[{principal:actor,scope:'workflow'}]}]);
+ try{assert.equal((await call('workflows/create',{workflow:local})).status,403);}finally{await db.query('UPDATE roles_authority_policies SET document=$1',[policy]);}
  assert.equal((await call('runs/start',{workflowId:id,operationId:randomUUID(),connectionId:randomUUID()})).status,503);
  assert.equal((await db.query('SELECT count(*)::int AS n FROM workflow_devices')).rows[0].n,0);
  assert.equal((await db.query('SELECT count(*)::int AS n FROM workflow_device_jobs')).rows[0].n,0);

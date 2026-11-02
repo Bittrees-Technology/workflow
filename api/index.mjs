@@ -165,7 +165,7 @@ export function createHandler({connect=()=>boundedSql(neon(process.env.DATABASE_
  if(req.method!=='POST')throw fail('Not found.',404);
  await limit('writes',120);
  if(route==='workflows/create'){
- const w=definition.parse(b.workflow);if(w.adapter==='local-ai'&&!deviceWorkerEnabled())throw fail('Local AI device execution is not enabled.',503);const id=randomUUID();
+ const w=definition.parse(b.workflow);const id=randomUUID();
  const rows=await sql.query(`WITH ${authorityCte}, inserted AS (INSERT INTO workflow_definitions(id,document) SELECT $4,$5::jsonb FROM authority RETURNING id), logged AS (INSERT INTO workflow_events(id,actor,action,workflow_id) SELECT $6::uuid,$1,'workflow.created',id FROM inserted) SELECT id FROM inserted`,[actor,'workflow.manage',projectResource(w.site),id,JSON.stringify({...w,id,evidence:'Registered in Workflow hub'}),randomUUID()]);
  if(!rows.length)throw fail('Roles has not granted workflow administration.',403);return send(200,{id});}
  const [record]=await sql`SELECT id,document,status,revision FROM workflow_definitions WHERE id=${String(b.workflowId||'')} AND status<>'removed'`;if(!record)throw fail('Workflow not found.',404);
