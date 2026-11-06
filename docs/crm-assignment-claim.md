@@ -18,8 +18,32 @@ fresh decision and the original operation ID returns the existing live lease.
 A linked assignment cannot be claimed, renewed or completed through ordinary
 device operations. Expired linked claims cannot be replaced automatically.
 
-Trusted CRM intake and receipt-backed completion must be added before enabling
-this route. Intake must enforce a single run per assignment and verify current
-CRM assignment and revision. Completion must independently verify the CRM result
-receipt and current authority before advancing the workflow. Local tests attach
-the assignment marker through fixture SQL only.
+## Intake and completion
+
+The lifecycle routes require the claim flag plus
+`WORKFLOW_CRM_ASSIGNMENT_LIFECYCLE_ENABLED=1` and a pinned, purpose-specific
+Ed25519 public key in `WORKFLOW_CRM_ASSIGNMENT_PUBLIC_KEY`. Apply the additive
+`003-crm-assignment.sql` migration before enabling. It adds a unique index for
+assignment IDs without changing legacy runs.
+
+- `POST /api/task-assignments/{assignmentId}/intake` receives the exact
+  assignment and a fresh CRM-signed assignment proof. One SQL statement checks
+  the current owner, workflow revision and device grant, then creates the run
+  and its first job atomically. An exact retry returns the same run. A different
+  revision under the same assignment ID is held.
+- `PUT /api/task-runs/{runId}/completions/{operationId}` requires both a fresh
+  CRM-signed durable result receipt and a fresh Roles decision. The signed
+  decision binds the method, run, operation, device connection, assignment,
+  lease, CRM operation and result digest. The transaction checks authority,
+  lease, workflow revision and one-use proof before recording completion.
+- `GET` on the same completion resource verifies both proofs and reads the
+  original receipt. A retry cannot change the result, repeat completion or
+  enqueue a successor. The first slice accepts single-step local workflows.
+
+The protected gateway supplies base64url JSON in `x-bittrees-crm-proof`, with
+`proof` and `signature` fields. The signature covers the canonical proof with
+the domain prefix defined by `crmAssignmentProofMessage`. CRM must issue the
+assignment proof from its current authorized record and the result proof only
+after committing or reading back the exact durable CRM receipt. The client
+cannot mint either proof. The CRM issuer and protected gateway forwarding are
+still pending. Local tests use independent synthetic CRM and Roles signers.

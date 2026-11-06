@@ -14,3 +14,4 @@ CREATE TABLE IF NOT EXISTS workflow_device_proofs(id uuid PRIMARY KEY,expires_at
 
 -- Preserve original authentication time across shared-session handoffs.
 ALTER TABLE workflow_sessions ADD COLUMN IF NOT EXISTS authenticated_at timestamptz;
+CREATE UNIQUE INDEX IF NOT EXISTS workflow_runs_crm_assignment ON workflow_runs ((document->>'crmAssignmentId')) WHERE document ? 'crmAssignmentId';
