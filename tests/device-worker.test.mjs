@@ -1,6 +1,22 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {PGlite} from '@electric-sql/pglite';import {readFileSync} from 'node:fs';import {randomUUID,generateKeyPairSync,sign,createHash} from 'node:crypto';
 import {grantDevice,startDeviceRun,deviceCall,deviceWorkerEnabled} from '../lib/device-worker.mjs';
 import {canonical,decisionMessage} from '../lib/device-roles-proof.mjs';
+import {claimCrmAssignment,crmAssignmentClaimEnabled} from '../lib/crm-assignment-claim.mjs';
+import {createHandler} from '../api/index.mjs';
+test('assignment claim route stays disabled before opening storage',async()=>{
+ const previous=process.env.WORKFLOW_CRM_ASSIGNMENT_CLAIM_ENABLED;
+ delete process.env.WORKFLOW_CRM_ASSIGNMENT_CLAIM_ENABLED;
+ try{
+  let status,opened=false;
+  const handler=createHandler({connect:()=>{opened=true;throw Error('Storage opened');}});
+  await handler({url:'/api/task-assignments/'+randomUUID()+'/claim',method:'POST',headers:{}},
+   {setHeader(){},status(code){status=code;return this;},json(){}});
+  assert.equal(status,503);
+  assert.equal(opened,false);
+ }finally{
+  if(previous!==undefined)process.env.WORKFLOW_CRM_ASSIGNMENT_CLAIM_ENABLED=previous;
+ }
+});
 test('central device queue completes ordered steps exactly once, retains evidence and stops on revocation',async()=>{
  const db=new PGlite();try{
  await db.exec(`CREATE TABLE roles_identity_links(identity text PRIMARY KEY,profile_id uuid NOT NULL);CREATE TABLE roles_authority_head(singleton boolean PRIMARY KEY,revision integer,digest text);CREATE TABLE roles_authority_policies(digest text PRIMARY KEY,document jsonb);`);
@@ -40,10 +56,31 @@ test('central device queue completes ordered steps exactly once, retains evidenc
  assert.equal((await call('claim',{...args(),operationId:lastClaim.claim_operation})).job.leaseId,replacement.job.leaseId,'live final-attempt replay remains idempotent');
  await sql`UPDATE workflow_device_jobs SET lease_until=now()-interval '1 second' WHERE id=${replacement.job.id}::uuid`;
  assert.equal((await call('claim',args())).job,null,'five unique attempts exhaust the job');
+ const assignment={assignmentId:randomUUID(),taskId:randomUUID(),taskRevision:1,projectId:randomUUID(),workflowId:w.id,workflowRevision:1,principal};
+ const assignmentDigest=createHash('sha256').update(canonical(assignment)).digest('hex');
+ const linked=await startDeviceRun(sql,owner,w,{...start,operationId:randomUUID()});
+ await sql`UPDATE workflow_runs SET document=document||${JSON.stringify({crmAssignmentDigest:assignmentDigest})}::jsonb WHERE id=${linked.id}::uuid`;
+ const claimArgs={...args(),assignmentDigest};
+ const restHeaders=(a)=>({authorization:'Bearer '+token,'idempotency-key':a.operationId,'x-bittrees-connection-id':id,'x-bittrees-roles-decision':Buffer.from(JSON.stringify(envelope('claim',a).decision)).toString('base64url')});
+ const options={token,decisionKey,refreshAuthority:async()=>{}};
+ const restClaim=(a=claimArgs,body=assignment,headers=restHeaders(a))=>claimCrmAssignment(sql,assignment.assignmentId,headers,{assignment:body},options);
+ assert.equal(crmAssignmentClaimEnabled({}),false);
+ assert.equal((await call('claim',args())).job,null,'ordinary workers cannot claim linked assignments');
+ await assert.rejects(call('claim',claimArgs),/scope mismatch/);
+ await assert.rejects(restClaim(claimArgs,{...assignment,taskRevision:2}),/does not match/);
+ await assert.rejects(restClaim(claimArgs,assignment,{...restHeaders(claimArgs),origin:''}),/protected assignment transport/);
+ const assigned=await restClaim();assert.equal(assigned.runId,linked.id);
+ assert.deepEqual(await restClaim(),assigned);
+ const [linkedJob]=await sql`SELECT id FROM workflow_device_jobs WHERE run_id=${linked.id}::uuid`;
+ await assert.rejects(call('renew',{...args(),jobId:linkedJob.id,leaseId:assigned.leaseId}));
+ await assert.rejects(call('complete',{...args(),jobId:linkedJob.id,leaseId:assigned.leaseId,evidence}));
+ await sql`UPDATE workflow_device_jobs SET lease_until=now()-interval '1 second' WHERE id=${linkedJob.id}::uuid`;
+ await assert.rejects(restClaim({...claimArgs,operationId:randomUUID()}),/No current run/);
  await sql`UPDATE workflow_devices SET revoked_at=now() WHERE id=${id}::uuid`;
+ await assert.rejects(restClaim(),/Authority changed/);
  await assert.rejects(call('complete',{...args(),jobId:second.job.id,leaseId:second.job.leaseId,evidence:{...evidence,inputHash:second.job.inputHash,output:'complete'}}));
  const [r]=await sql`SELECT document FROM workflow_runs WHERE id=${run.id}::uuid`;assert.equal(r.document.status,'running');
- const [count]=await sql`SELECT count(*)::int AS n FROM workflow_device_jobs`;assert.equal(count.n,2);
+ const [count]=await sql`SELECT count(*)::int AS n FROM workflow_device_jobs`;assert.equal(count.n,3);
  }finally{await db.close();}
 });
 

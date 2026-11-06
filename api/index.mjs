@@ -1,3 +1,4 @@
+import {claimCrmAssignment,crmAssignmentClaimEnabled} from '../lib/crm-assignment-claim.mjs';
 import {deviceCall,grantDevice,startDeviceRun,deviceWorkerEnabled} from '../lib/device-worker.mjs';
 import {createOwnedWorkflows,isOwnedWorkflow} from '../lib/owned-workflows.mjs';
 import {readScopedAuthority} from '../adapters/personal-authority.mjs';
@@ -62,6 +63,13 @@ export function createHandler({connect=()=>boundedSql(neon(process.env.DATABASE_
  if(Buffer.byteLength(typeof req.body==='string'?req.body:JSON.stringify(req.body||{}))>24000)return send(413,{error:'Request too large.'});
  const payload=typeof req.body==='string'?JSON.parse(req.body):req.body;
  return send(200,await receiveBriefing(connect(),payload));
+ }
+ const assignmentClaim=/^task-assignments\/([0-9a-f-]{36})\/claim$/.exec(route);
+ if(assignmentClaim){
+ if(!crmAssignmentClaimEnabled())throw fail('CRM assignment claims are not enabled.',503);
+ if(req.method!=='POST')return send(405,{error:'Method not allowed.'});
+ const sql=connect(),authoritySql=connectAuthority()||sql;
+ return send(200,await claimCrmAssignment(sql,assignmentClaim[1],req.headers,req.body,{token:process.env.WORKFLOW_MCP_DEVICE_TOKEN,decisionKey:process.env.ROLES_MCP_DECISION_PUBLIC_KEY,refreshAuthority:owner=>accessSnapshot(sql,owner,{authoritySql,readProjectAdministration:readAdministration})}));
  }
  if(route==='device/call'){
  if(!deviceWorkerEnabled())throw fail('Local AI device execution is not enabled.',503);
