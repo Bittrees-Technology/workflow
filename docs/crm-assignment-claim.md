@@ -47,3 +47,29 @@ assignment proof from its current authorized record and the result proof only
 after committing or reading back the exact durable CRM receipt. The client
 cannot mint either proof. The CRM issuer and protected gateway forwarding are
 still pending. Local tests use independent synthetic CRM and Roles signers.
+
+## Source result lease proof (default off)
+
+The read-only `POST /api/task-runs/:runId/crm-result-lease` route requires
+`WORKFLOW_CRM_RESULT_LEASE_ENABLED=1`, the existing device/lifecycle gates,
+protected gateway bearer and existing ecosystem signer. Missing configuration
+rejects before storage. It creates no run, claim, lease renewal, completion or key.
+
+The exact assignment, native connection/credential/runtime lease/digest, Roles
+request and original CRM/central operation IDs bind each signed proof. A fresh
+workflow:complete decision and current owner/device authorization are required.
+The route checks the actual SQL run, workflow revision, single worker step and
+lease before signing a proof valid for at most five seconds. CRM pins the signer
+and compares every scope field; a caller's assertion of a lease is insufficient.
+
+Result writes require state running and an unexpired lease. Receipt recovery and
+separately approved source finalization can use state completed only when the
+saved completion already matches the exact CRM operation/result digest (and
+central completion operation where supplied). They do not renew authority or
+permit another source result write. A read-only recovery operation is distinct
+from a mutating finalization even though both retain the original completion ID.
+
+The frozen verifier in lib/crm-result-lease-contract.mjs is shared byte-for-byte
+with CRM. Local SQL fixtures cover forgery, expiry, each scope boundary, device
+and owner revocation, running/completed separation and original receipt recovery.
+These tests do not enroll a worker, activate source consent or establish live use.

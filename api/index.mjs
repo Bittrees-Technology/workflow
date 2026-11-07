@@ -1,3 +1,4 @@
+import {issueCrmResultLease,crmResultLeaseEnabled} from '../lib/crm-result-lease-proof.mjs';
 import {intakeCrmAssignment,completeCrmAssignment,crmAssignmentLifecycleEnabled} from '../lib/crm-assignment-lifecycle.mjs';
 import {claimCrmAssignment,crmAssignmentClaimEnabled} from '../lib/crm-assignment-claim.mjs';
 import {deviceCall,grantDevice,startDeviceRun,deviceWorkerEnabled} from '../lib/device-worker.mjs';
@@ -64,6 +65,17 @@ export function createHandler({connect=()=>boundedSql(neon(process.env.DATABASE_
  if(Buffer.byteLength(typeof req.body==='string'?req.body:JSON.stringify(req.body||{}))>24000)return send(413,{error:'Request too large.'});
  const payload=typeof req.body==='string'?JSON.parse(req.body):req.body;
  return send(200,await receiveBriefing(connect(),payload));
+ }
+ const resultLease=/^task-runs\/([0-9a-f-]{36})\/crm-result-lease$/.exec(route);
+ if(resultLease){
+ if(!crmResultLeaseEnabled())throw fail('CRM result lease verification is not enabled.',503);
+ if(new URL(req.url,'https://workflow.bittrees.org').search)throw fail('Exact result lease route required.',400);
+ if(req.method!=='POST')return send(405,{error:'Method not allowed.'});
+ const sql=connect(),authoritySql=connectAuthority()||sql;
+ return send(200,await issueCrmResultLease(sql,resultLease[1],req.headers,req.body,{
+ token:process.env.WORKFLOW_MCP_DEVICE_TOKEN,decisionKey:process.env.ROLES_MCP_DECISION_PUBLIC_KEY,
+ privateKey:process.env.ROLES_ECOSYSTEM_REQUEST_PRIVATE_KEY,
+ refreshAuthority:owner=>accessSnapshot(sql,owner,{authoritySql,readProjectAdministration:readAdministration})}));
  }
  const assignmentIntake=/^task-assignments\/([0-9a-f-]{36})\/intake$/.exec(route);
  const assignmentCompletion=/^task-runs\/([0-9a-f-]{36})\/completions\/([0-9a-f-]{36})$/.exec(route);
