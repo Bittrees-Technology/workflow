@@ -18,6 +18,7 @@ import {sites,validProjectId} from '../lib/sites.mjs';
 import {workflowProposal} from '../lib/proposal.mjs';
 import {neon} from '@neondatabase/serverless';
 import {boundedSql} from '../lib/bounded-sql.mjs';
+import {serviceDiagnostic} from '../lib/service-diagnostic.mjs';
 import {createHash,randomBytes,randomUUID,randomInt,timingSafeEqual} from 'node:crypto';
 import {createPublicClient,http} from 'viem';import {mainnet} from 'viem/chains';import {parseSiweMessage} from 'viem/siwe';
 import {definition,advance,fail,admin,allowed} from '../lib/model.mjs';import {authorityCte,currentPolicy,definitions} from '../lib/storage.mjs';
@@ -26,11 +27,13 @@ const hash=v=>createHash('sha256').update(v).digest('hex'),origin=()=>process.en
 const cookie=(req,name)=>String(req.headers.cookie||'').split(';').map(x=>x.trim()).find(x=>x.startsWith(name+'='))?.slice(name.length+1)||'';
 const setCookie=(res,name,value,age)=>res.setHeader('Set-Cookie',`${name}=${value}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${age}`);
 const uuid=v=>typeof v==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(v);
-export function createHandler({connect=()=>boundedSql(neon(process.env.DATABASE_URL)),connectAuthority=()=>process.env.ROLES_DATABASE_URL?boundedSql(neon(process.env.ROLES_DATABASE_URL)):null,fetcher=fetch,sources=readSources,readAdministration=readProjectAdministration,readPersonalAuthority=readScopedAuthority}={}){return async function handler(req,res){
+export function createHandler({connect=()=>boundedSql(neon(process.env.DATABASE_URL)),connectAuthority=()=>process.env.ROLES_DATABASE_URL?boundedSql(neon(process.env.ROLES_DATABASE_URL)):null,fetcher=fetch,sources=readSources,readAdministration=readProjectAdministration,readPersonalAuthority=readScopedAuthority,reportFailure=summary=>console.error(JSON.stringify(summary))}={}){return async function handler(req,res){
  res.setHeader('Cache-Control','no-store');res.setHeader('X-Robots-Tag','noindex');
  const send=(status,body)=>res.status(status).json(body);
+ let diagnosticRoute='unknown';
  try{
  const route=new URL(req.url,origin()).pathname.replace(/^\/api\/?/,'');
+ diagnosticRoute=route;
  if(route==='shared-roles-health'&&req.method==='GET')return send(200,{protocol:'bittrees-roles-ecosystem-v1',project:'workflow',configured:!!process.env.ROLES_ECOSYSTEM_REQUEST_PRIVATE_KEY&&!!process.env.ROLES_ECOSYSTEM_DECISION_PUBLIC_KEY});
  if(route==='calendar'&&req.method==='POST')return send(200,await calendarFeed(req,connect(),connectAuthority()));
  if(route.startsWith('sso/')){
@@ -234,7 +237,7 @@ export function createHandler({connect=()=>boundedSql(neon(process.env.DATABASE_
  if(w.kind==='automated'&&b.action!=='cancel')throw fail('Automated runs use their service receipt; only cancellation is available.',409);
  const rows=await sql.query(`WITH ${authorityCte}, eligible AS (SELECT id FROM workflow_definitions WHERE id=$3 AND status='active' FOR SHARE), changed AS (UPDATE workflow_runs SET document=$6::jsonb,revision=revision+1,updated_at=now() WHERE id=$4::uuid AND revision=$5 AND workflow_id=$3 AND EXISTS(SELECT 1 FROM authority) AND ($8='cancel' OR EXISTS(SELECT 1 FROM eligible)) RETURNING id), logged AS (INSERT INTO workflow_events(id,actor,action,workflow_id,run_id) SELECT $7::uuid,$1,'run.'||$8,$3,id FROM changed) SELECT * FROM changed`,[actor,'workflow.execute',w.id,b.runId,b.revision,JSON.stringify(run),randomUUID(),b.action]);if(!rows.length)throw fail('Authority, workflow or run changed. Refresh before retrying.',409);return send(200,{id:b.runId});}
  throw fail('Not found.',404);
- }catch(e){return send(e.status|| (e.name==='ZodError'?400:503),{error:e.status?e.message:e.name==='ZodError'?'Check the workflow fields and step execution types.':'The workflow service is temporarily unavailable.'});}
+ }catch(e){if(!e.status&&e.name!=='ZodError'){try{reportFailure(serviceDiagnostic(e,diagnosticRoute));}catch{/* Diagnostics cannot alter the protected response. */}}return send(e.status|| (e.name==='ZodError'?400:503),{error:e.status?e.message:e.name==='ZodError'?'Check the workflow fields and step execution types.':'The workflow service is temporarily unavailable.'});}
 }
 }
 export default createHandler();
