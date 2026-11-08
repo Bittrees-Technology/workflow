@@ -1,3 +1,6 @@
+import {issueCrmResultLease,crmResultLeaseEnabled} from '../lib/crm-result-lease-proof.mjs';
+import {intakeCrmAssignment,completeCrmAssignment,crmAssignmentLifecycleEnabled} from '../lib/crm-assignment-lifecycle.mjs';
+import {claimCrmAssignment,crmAssignmentClaimEnabled} from '../lib/crm-assignment-claim.mjs';
 import {deviceCall,grantDevice,startDeviceRun,deviceWorkerEnabled} from '../lib/device-worker.mjs';
 import {createOwnedWorkflows,isOwnedWorkflow} from '../lib/owned-workflows.mjs';
 import {readScopedAuthority} from '../adapters/personal-authority.mjs';
@@ -62,6 +65,36 @@ export function createHandler({connect=()=>boundedSql(neon(process.env.DATABASE_
  if(Buffer.byteLength(typeof req.body==='string'?req.body:JSON.stringify(req.body||{}))>24000)return send(413,{error:'Request too large.'});
  const payload=typeof req.body==='string'?JSON.parse(req.body):req.body;
  return send(200,await receiveBriefing(connect(),payload));
+ }
+ const resultLease=/^task-runs\/([0-9a-f-]{36})\/crm-result-lease$/.exec(route);
+ if(resultLease){
+ if(!crmResultLeaseEnabled())throw fail('CRM result lease verification is not enabled.',503);
+ if(new URL(req.url,'https://workflow.bittrees.org').search)throw fail('Exact result lease route required.',400);
+ if(req.method!=='POST')return send(405,{error:'Method not allowed.'});
+ const sql=connect(),authoritySql=connectAuthority()||sql;
+ return send(200,await issueCrmResultLease(sql,resultLease[1],req.headers,req.body,{
+ token:process.env.WORKFLOW_MCP_DEVICE_TOKEN,decisionKey:process.env.ROLES_MCP_DECISION_PUBLIC_KEY,
+ privateKey:process.env.ROLES_ECOSYSTEM_REQUEST_PRIVATE_KEY,
+ refreshAuthority:owner=>accessSnapshot(sql,owner,{authoritySql,readProjectAdministration:readAdministration})}));
+ }
+ const assignmentIntake=/^task-assignments\/([0-9a-f-]{36})\/intake$/.exec(route);
+ const assignmentCompletion=/^task-runs\/([0-9a-f-]{36})\/completions\/([0-9a-f-]{36})$/.exec(route);
+ if(assignmentIntake||assignmentCompletion){
+ if(!crmAssignmentLifecycleEnabled())throw fail('CRM assignment lifecycle is not enabled.',503);
+ if(assignmentIntake?req.method!=='POST':!['GET','PUT'].includes(req.method))return send(405,{error:'Method not allowed.'});
+ const sql=connect(),authoritySql=connectAuthority()||sql;
+ const options={token:process.env.WORKFLOW_MCP_DEVICE_TOKEN,crmKey:process.env.WORKFLOW_CRM_ASSIGNMENT_PUBLIC_KEY,
+ decisionKey:process.env.ROLES_MCP_DECISION_PUBLIC_KEY,refreshAuthority:owner=>accessSnapshot(sql,owner,{authoritySql,readProjectAdministration:readAdministration})};
+ return send(200,assignmentIntake
+ ?await intakeCrmAssignment(sql,assignmentIntake[1],req.headers,req.body,options)
+ :await completeCrmAssignment(sql,assignmentCompletion[1],assignmentCompletion[2],req.method,req.headers,req.body,options));
+ }
+ const assignmentClaim=/^task-assignments\/([0-9a-f-]{36})\/claim$/.exec(route);
+ if(assignmentClaim){
+ if(!crmAssignmentClaimEnabled())throw fail('CRM assignment claims are not enabled.',503);
+ if(req.method!=='POST')return send(405,{error:'Method not allowed.'});
+ const sql=connect(),authoritySql=connectAuthority()||sql;
+ return send(200,await claimCrmAssignment(sql,assignmentClaim[1],req.headers,req.body,{token:process.env.WORKFLOW_MCP_DEVICE_TOKEN,decisionKey:process.env.ROLES_MCP_DECISION_PUBLIC_KEY,refreshAuthority:owner=>accessSnapshot(sql,owner,{authoritySql,readProjectAdministration:readAdministration})}));
  }
  if(route==='device/call'){
  if(!deviceWorkerEnabled())throw fail('Local AI device execution is not enabled.',503);
@@ -147,7 +180,7 @@ export function createHandler({connect=()=>boundedSql(neon(process.env.DATABASE_
  async function readRuns() {
  const readable=items.filter(w=>canViewWorkflow(p,context,w)&&canReadRun(p,context,w)).map(w=>w.id);
  if(!readable.length)return [];
- const rows=await sql`SELECT id,workflow_id,document,revision,created_at FROM workflow_runs WHERE workflow_id=ANY(${readable}::text[]) ORDER BY created_at DESC LIMIT 100`;
+ const rows=await sql`SELECT id,workflow_id,document-'crmAssignmentId'-'crmAssignmentDigest'-'crmCompletionReceipt' AS document,revision,created_at FROM workflow_runs WHERE workflow_id=ANY(${readable}::text[]) ORDER BY created_at DESC LIMIT 100`;
  const ids=rows.map(r=>r.id);
  const jobs=deviceWorkerEnabled()&&ids.length?await sql`SELECT id,run_id,step_index,state,attempts,lease_until,evidence,evidence_hash,completed_at FROM workflow_device_jobs WHERE run_id=ANY(${ids}::uuid[]) ORDER BY step_index`:[];
  return rows.map(r=>({...r.document,id:r.id,workflowId:r.workflow_id,revision:r.revision,createdAt:r.created_at,deviceReceipts:jobs.filter(j=>j.run_id===r.id)}));
@@ -191,6 +224,7 @@ export function createHandler({connect=()=>boundedSql(neon(process.env.DATABASE_
  if(route==='runs/update'){
  if(!uuid(b.runId)||!Number.isInteger(b.revision))throw fail('Choose a run and its current revision.');const [row]=await sql`SELECT document,revision FROM workflow_runs WHERE id=${b.runId}::uuid AND workflow_id=${w.id}`;if(!row)throw fail('Run not found.',404);if(row.revision!==b.revision)throw fail('Run changed; refresh before retrying.',409);
  let run=row.document;
+ if(run.crmAssignmentDigest!==undefined&&b.action!=='cancel')throw fail('CRM assignments require a verified result receipt.',409);
  assertCorrectionApproval(run,actor,b.action,b.stepIndex);
  if(b.action==='complete')run=advance(run,b.stepIndex,b.note);
  else if(b.action==='pause'&&run.status==='running')run={...run,status:'paused'};
