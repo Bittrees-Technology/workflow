@@ -18,6 +18,7 @@ test('staging entry point displays scheduler, heartbeat, completion and pause ev
   assert.match(output, /Last scheduled tick: 2026-12-07T08:03:00Z \| no new work/);
   assert.match(output, /Runner: heartbeat current/);
   assert.match(output, /Last completion: 2026-12-07T07:58:00Z \| CRM and Workflows receipts match/);
+  assert.ok(output.includes(`Assignment: ${fixture.lastCompletion.assignmentId}`));
   assert.ok(output.includes(fixture.lastCompletion.crm.operationId));
   assert.ok(output.includes(fixture.lastCompletion.workflow.operationId));
   assert.match(output, /Held: 2026-12-07T08:02:45Z \| source-unavailable/);
@@ -70,6 +71,8 @@ test('a different CRM operation or result digest leaves the completion unverifie
 
 test('rejects live input, missing pause evidence, future events, and invalid dispatch or retry records', () => {
   assert.throws(() => project({ ...fixture, source: 'production' }), /source/);
+  assert.throws(() => project({ ...fixture, namespace: 'another-pilot' }), /namespace/);
+  assert.throws(() => project({ ...fixture, version: 1 }), /version/);
   const snapshot = structuredClone(fixture);
   delete snapshot.scheduler.pause.eventId;
   assert.throws(() => project(snapshot), /scheduler\.pause\.eventId/);

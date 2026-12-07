@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { DAO_PILOT_NAMESPACE, DAO_PILOT_SOURCE } from './namespace.mjs';
 
 const timestamp = z.iso.datetime();
 const operationId = z.uuid();
@@ -6,8 +7,9 @@ const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const auditLabel = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9:_.-]{0,95}$/);
 
 const snapshotSchema = z.strictObject({
-  version: z.literal(1),
-  source: z.literal('staging-fixture'),
+  version: z.literal(2),
+  source: z.literal(DAO_PILOT_SOURCE),
+  namespace: z.literal(DAO_PILOT_NAMESPACE),
   pilotId: auditLabel,
   scheduler: z.strictObject({
     lastTick: z.strictObject({
@@ -40,6 +42,7 @@ const snapshotSchema = z.strictObject({
   }).refine(pending => pending.retryAt === null || Date.parse(pending.retryAt) >= Date.parse(pending.at)).nullable(),
   lastCompletion: z.strictObject({
     at: timestamp,
+    assignmentId: operationId,
     crm: z.strictObject({ operationId, resultDigest: digest }),
     workflow: z.strictObject({
       operationId,
@@ -106,7 +109,7 @@ export function formatPilotReadout(view) {
   };
   const lines = [
     'DAO unattended pilot | staging fixture',
-    `Pilot: ${view.pilotId} | As of: ${view.asOf}`,
+    `Pilot: ${view.pilotId} | Namespace: ${view.namespace} | As of: ${view.asOf}`,
     lastTick
       ? `Last scheduled tick: ${lastTick.at} | ${tickLabel[lastTick.outcome]}`
         + (lastTick.operationId ? ` | Operation: ${lastTick.operationId}` : '')
@@ -120,6 +123,7 @@ export function formatPilotReadout(view) {
       lastCompletion.matched
         ? `Last completion: ${lastCompletion.at} | CRM and Workflows receipts match`
         : `Last completion: unverified | Receipt mismatch at ${lastCompletion.at}`,
+      `  Assignment: ${lastCompletion.assignmentId}`,
       `  CRM result operation: ${lastCompletion.crm.operationId}`,
       `  Workflows completion operation: ${lastCompletion.workflow.operationId}`,
     );
