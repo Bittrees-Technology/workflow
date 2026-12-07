@@ -7,6 +7,8 @@ import { canonical } from '../lib/device-roles-proof.mjs';
 import { crmAssignmentProofMessage, intakeCrmAssignment } from '../lib/crm-assignment-lifecycle.mjs';
 import { grantDevice } from '../lib/device-worker.mjs';
 import { prepareDaoPilotAssignment } from '../staging/dao-pilot/crm-trigger.mjs';
+import { makeDaoSchedulerRead } from '../staging/dao-pilot/scheduler-health-fixture.mjs';
+import { observeDaoSchedulerHealth, SCHEDULED_STALE_AFTER_MS } from '../staging/dao-pilot/scheduler-health.mjs';
 import { makeDaoPilotTriggerFixture } from '../staging/dao-pilot/trigger-fixture.mjs';
 
 const fixtureTime = '2026-12-07T08:04:00Z';
@@ -90,7 +92,7 @@ test('rejects wrong tenant, unapproved task, expired or revoked scope, and forei
   assert.throws(() => prepare(foreign), /dao-unattended-pilot/);
 });
 
-test('concurrent redelivery uses the protected Workflows intake and commits one run and job in memory', async t => {
+test('protected intake has one synthetic run and job across redelivery and a natural scheduler recovery', async t => {
   const noNetwork = t.mock.method(globalThis, 'fetch', () => { throw new Error('Fixture must stay offline'); });
   const db = new PGlite();
   try {
@@ -154,6 +156,25 @@ test('concurrent redelivery uses the protected Workflows intake and commits one 
     const outcomes = await Promise.all([submit(source), submit(source), submit(template)]);
     assert.equal(new Set(outcomes.map(result => result.runId)).size, 1);
     assert.equal(outcomes.filter(result => !result.replayed).length, 1);
+
+    // Simulate health time separately from the real, short-lived fixture signing window.
+    const firstScheduledAt = Date.parse(fixtureTime);
+    const missedAt = firstScheduledAt + SCHEDULED_STALE_AFTER_MS + 60_000;
+    const stale = observeDaoSchedulerHealth({
+      enabled: true, now: missedAt,
+      read: makeDaoSchedulerRead({ observedAt: missedAt, scheduledAt: firstScheduledAt }),
+    });
+    assert.ok(stale.alert?.incidentId);
+    const recoveredAt = missedAt + 60_000;
+    assert.deepEqual(await submit(source), { runId: outcomes[0].runId, replayed: true });
+    const recovered = observeDaoSchedulerHealth({
+      enabled: true, now: recoveredAt, cursor: stale.cursor,
+      read: makeDaoSchedulerRead({ observedAt: recoveredAt, scheduledAt: recoveredAt }),
+    });
+    assert.equal(recovered.state, 'fresh-empty');
+    assert.equal(recovered.clearedIncidentId, stale.alert.incidentId);
+
+    assert.equal((await sql`SELECT count(*)::int AS count FROM workflow_runs`)[0].count, 1);
     const [run] = await sql`SELECT id, operation_id, document->>'crmAssignmentId' AS assignment FROM workflow_runs`;
     assert.equal(run.id, outcomes[0].runId);
     assert.equal(run.operation_id, prepare(source, now).intake.assignmentId);
