@@ -59,3 +59,6 @@ separate as shown in the readout fixture.
 The [scheduler health fixture](scheduler-health.md) independently checks the
 scheduled heartbeat. Manual success, an empty queue, and a deliberate pause
 remain separate signals.
+
+The [News review fixture](news-review-consumer.md) checks exact public
+eligibility before preparing a paused human proposal.
