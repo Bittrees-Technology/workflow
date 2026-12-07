@@ -64,10 +64,42 @@ health projection.
    Maintain the cursor at the observer. An intake or manual check never
    substitutes for a natural tick.
 
-There is no verified off-Mac path for this pilot. The fixture has no connector,
-endpoint, polling process, or permissions change. Any future carrier needs
+There is no verified off-Mac path for this pilot. The fixture has no live source
+connector, endpoint, polling process, or permissions change. Any future carrier needs
 independently readable source evidence and the existing scoped read and
 spending checks before use.
+
+## Composed MCP fixture
+
+`mcp-status-observer.mjs` consumes the owner-provided local MCP adapter return
+value. Its Pi heartbeat is a separate signal with a 60-second expected cadence
+and a strict 150-second freshness cutoff. The scheduled-success signal retains
+the 300-second expected cadence and strict 900-second cutoff.
+
+The adapter exposes occurrences and manual enqueues, and it reports pause
+state. The observer needs corroboration for successful natural ticks, an empty
+queue, and the pause audit event. The composed test supplies separate synthetic
+records bound to the returned opaque handle and source revision. That revision
+binds the fixture records to one snapshot and does not attest their authenticity.
+An adapter-only response can report Pi freshness, while scheduled success stays
+unobserved or cannot be reconciled with an existing cursor. Transport
+unavailability preserves the cursor and provides no heartbeat or recovery.
+
+The fixture observed a scheduled alert at 960 seconds, with a simulated
+four-second read-to-evaluation delay. For Dot's **hourly** polling, the maximum
+polling delay is **60 minutes after either threshold is crossed**, plus source
+read and evaluation time. That is **75 minutes from the last successful
+natural tick**, or **62 minutes 30 seconds from the last Pi heartbeat**,
+assuming continued good reads. An unavailable source has no bounded stale
+detection delay. This timing is a calculation for a future observer.
+
+Run the boundary test from the Workflows checkout in the shared project. It
+imports the separate local MCP adapter artifact directly and has no deployment
+or installed service dependency:
+
+```sh
+node --test staging/dao-pilot/mcp-status-boundary.test.mjs
+```
 
 ```sh
 node --test tests/dao-pilot-scheduler-health.test.mjs tests/dao-pilot-crm-trigger.test.mjs
