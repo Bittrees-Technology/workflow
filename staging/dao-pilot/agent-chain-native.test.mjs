@@ -11,6 +11,7 @@ import {
 import { applyDaoAgentUpdate } from './agent-assignment-rest.mjs';
 import { completeDaoAgentChain, DAO_AGENT_CHAIN_TEMPLATE, tickDaoAgentChain } from './agent-chain.mjs';
 import { openDisposableCrm, protectedCrmPredecessor } from './crm-postgres-source.fixture.mjs';
+import { openRolesReadiness } from './roles-readiness.fixture.mjs';
 
 const sourceTemplate = { id: DAO_AGENT_CHAIN_TEMPLATE, revision: 1 };
 const approveTemplate = source => {
@@ -59,12 +60,15 @@ test('natural native cycles enforce the predecessor and recover one B after a lo
   assert.ok(timer, 'Expected the reviewed native assignment timer');
   const postgres = process.env.DAO_COMPOSE_CRM_POSTGRES === '1' ? await openDisposableCrm(crm) : null;
   if (postgres) t.after(() => postgres.close());
+  const roles = process.env.DAO_ROLES_SOURCE ? await openRolesReadiness(process.env.DAO_ROLES_SOURCE) : null;
+  if (roles) t.after(() => roles.close());
   const aDevice = postgres && generateKeyPairSync('ed25519');
   const firstCredentialId = aDevice && createHash('sha256')
     .update(aDevice.publicKey.export({ type: 'spki', format: 'pem' })).digest('hex');
 
   await withDaoAgentFixture(async fixture => {
     const { a, b, second, secondReview, sql, submitPrepared, keys, issueCrmProof, crmKey, current } = fixture;
+    roles?.bind(b);
     await reserveDaoSuccessor(sql, a, b);
     const deny = () => assert.rejects(submitPrepared(b), /Assignment, workflow or authority changed/);
     await deny();
@@ -100,6 +104,7 @@ test('natural native cycles enforce the predecessor and recover one B after a lo
 
     let mode = 'wrong-receipt';
     let predecessorReads = 0;
+    let rolesMode, inspected;
     const assignment = b.intake.body.assignment;
     const readPredecessor = async (operation, expected) => {
       predecessorReads++;
@@ -126,13 +131,63 @@ test('natural native cycles enforce the predecessor and recover one B after a lo
         try { return await work(connection); }
         finally { activeTransaction = undefined; }
       }),
-      readTarget: async () => ({
-        input: second, review: secondReview, decision: decide(keys, b, requestFor(b, 'claim', assignment.assignmentId)),
-        crmProof: issueCrmProof({
+      readTarget: async () => {
+        if (roles) {
+          const change = rolesMode === 'wrong-task' ? { assignment: { ...assignment, taskRevision: assignment.taskRevision + 1 } }
+            : rolesMode === 'expired' ? { checkedAt: Date.now() - 2000, expiresAt: Date.now() - 1 } : {};
+          try { inspected = await roles.read(change); }
+          catch (error) {
+            inspected = error;
+            throw error;
+          }
+          if (!inspected.rolesAllowed) throw Error('Readiness inspection held the synthetic recipient');
+        }
+        const decision = rolesMode === 'substitute-readiness' ? inspected : decide(keys, b, requestFor(b, 'claim', assignment.assignmentId));
+        const crmProof = issueCrmProof({
           kind: 'assignment', connectionId: b.pin.connectionId, assignmentDigest: hash(assignment),
-        }, b.intake.validUntil),
-      }),
+        }, b.intake.validUntil);
+        return { input: second, review: secondReview, decision, crmProof };
+      },
     });
+    if (roles) {
+      const before = await roles.snapshot();
+      const observed = await roles.read();
+      assert.deepEqual(await roles.snapshot(), before);
+      assert.equal(observed.status, 'roles-scope-current');
+      assert.deepEqual({
+        principal: observed.principal, credentialId: observed.credentialId, runtimeBindingDigest: observed.runtimeBindingDigest,
+        leaseId: observed.leaseId, policyDigest: observed.policyDigest, policyVersion: observed.policyRevision,
+      }, Object.fromEntries(['principal', 'credentialId', 'runtimeBindingDigest', 'leaseId', 'policyDigest', 'policyVersion']
+        .map(key => [key, b.pin[key]])));
+      const { principal, ...assignmentScope } = assignment;
+      assert.deepEqual(observed.scope, {
+        ...assignmentScope, tenant: b.pin.tenant, workspace: b.pin.workspace, sourceWorkspace: b.pin.workspace,
+        connectionId: b.pin.connectionId, project: 'workflow', resource: 'workflow:' + assignment.workflowId,
+        action: 'workflow:claim', completeTask: false,
+      });
+      assert.equal(observed.operation, 'workflow_crm_task');
+      assert.equal(observed.parametersDigest, hash({ tool: 'workflow_crm_task', arguments: {
+        connectionId: b.pin.connectionId, workflowId: assignment.workflowId, assignmentDigest: hash(assignment),
+      } }));
+      for (const flag of ['grantsAuthority', 'executionAuthorized', 'credentialPossessionVerified', 'sourceAuthorizationVerified']) {
+        assert.equal(observed[flag], false);
+      }
+
+      for (rolesMode of ['wrong-task', 'expired', 'revoked', 'substitute-readiness']) {
+        if (rolesMode === 'revoked') await roles.revokeCredential(true);
+        const substituted = rolesMode === 'substitute-readiness';
+        assert.equal((await tick()).reason, substituted ? 'target-authorization-rejected' : 'target-source-unavailable', rolesMode);
+        if (substituted) assert.equal(inspected.rolesAllowed, true);
+        else if (rolesMode === 'revoked') {
+          assert.equal(inspected.status, 'roles-scope-denied');
+          await roles.revokeCredential(false);
+        } else assert.equal(inspected.status, 503);
+        assert.equal(predecessorReads, 0);
+        assert.deepEqual(await jobs(), []);
+      }
+      rolesMode = undefined;
+      assert.deepEqual(await roles.snapshot(), before);
+    }
     const rejectedModes = source
       ? ['wrong-receipt', 'expired', 'revoked-enrollment', 'uncertain']
       : ['wrong-receipt', 'expired', 'revoked-source'];
@@ -274,7 +329,8 @@ test('natural native cycles enforce the predecessor and recover one B after a lo
       assert.deepEqual(rows, [{ notes: 1, receipts: 1 }]);
       t.diagnostic(`PostgreSQL ${postgres.version} private socket restarted, one CRM A receipt, ${source.reads} protected reads`);
     }
+    if (roles) t.diagnostic(`Pinned Roles verifier performed ${roles.selects} SELECT-only inspections; readiness never supplied execution authority`);
     t.diagnostic(`Two natural cycles (${lost.elapsedMs}ms / ${recovered.elapsedMs}ms), one B job, one terminal receipt`);
-  }, approveTemplate, { validForMs: 95_000, crmKeys: postgres?.crm, firstCredentialId });
+  }, approveTemplate, { validForMs: 95_000, crmKeys: postgres?.crm, firstCredentialId, configurePolicy: roles?.configurePolicy });
   assert.equal(network.mock.callCount(), 0);
 });

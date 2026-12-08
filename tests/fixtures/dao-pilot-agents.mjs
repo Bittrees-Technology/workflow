@@ -80,10 +80,24 @@ export function withDaoAgentFixture(run, configureTarget = () => {}, fixtureOpti
     Object.assign(second.approval, secondRecipient, secondSource, { id: randomUUID() });
     configureTarget(second);
     const [existingPolicy] = await sql`SELECT document FROM roles_authority_policies WHERE digest='fixture-policy'`;
-    const policy = existingPolicy.document;
+    let policy = existingPolicy.document;
     policy.roles.push({ id: 'fixture-second', scope: 'workflow', authentication: 'wallet', actions: ['workflow.execute'] });
     policy.grants.push({ role: 'fixture-second', principal: owner, resources: [second.scope.workflowId], expiresAt: second.scope.expiresAt });
-    const policyDigest = hash(policy);
+    const review = (input, roleId) => ({
+      roleId, approvalId: input.approval.id, principal: input.scope.principal,
+      connectionId: input.scope.connectionId, tenant: input.scope.tenant, workspace: input.scope.workspaceId,
+      policyVersion: 1, leaseId: randomUUID(),
+      credentialId: roleId === 'fixture-executor' && fixtureOptions?.firstCredentialId
+        ? fixtureOptions.firstCredentialId : hash('key:' + roleId),
+      runtimeBindingDigest: hash('runtime:' + roleId),
+    });
+    const firstReview = review(source, 'fixture-executor');
+    const secondReview = review(second, 'fixture-second');
+    let policyDigest;
+    if (fixtureOptions?.configurePolicy) {
+      ({ policy, policyDigest } = await fixtureOptions.configurePolicy({ policy, owner, now, second, secondReview }));
+    } else policyDigest = hash(policy);
+    firstReview.policyDigest = secondReview.policyDigest = policyDigest;
     await sql`INSERT INTO roles_authority_policies VALUES (${policyDigest}, ${policy}::jsonb)`;
     await sql`UPDATE roles_authority_head SET digest=${policyDigest}`;
     const workflow = {
@@ -96,17 +110,6 @@ export function withDaoAgentFixture(run, configureTarget = () => {}, fixtureOpti
       tenant: second.scope.tenant, workspace: second.scope.workspaceId, label: 'Fixture sibling',
       expiresAt: second.scope.expiresAt, confirmed: true,
     });
-
-    const review = (input, roleId) => ({
-      roleId, approvalId: input.approval.id, principal: input.scope.principal,
-      connectionId: input.scope.connectionId, tenant: input.scope.tenant, workspace: input.scope.workspaceId,
-      policyVersion: 1, policyDigest, leaseId: randomUUID(),
-      credentialId: roleId === 'fixture-executor' && fixtureOptions?.firstCredentialId
-        ? fixtureOptions.firstCredentialId : hash('key:' + roleId),
-      runtimeBindingDigest: hash('runtime:' + roleId),
-    });
-    const firstReview = review(source, 'fixture-executor');
-    const secondReview = review(second, 'fixture-second');
     const bind = (input, roleReview) => prepareDaoAgentRoute({ enabled: true, input, review: roleReview }, now);
     const a = bind(source, firstReview);
     const b = bind(second, secondReview);

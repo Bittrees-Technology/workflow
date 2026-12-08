@@ -111,6 +111,37 @@ unique data directory before initializing it. The fixture stops PostgreSQL and
 removes the generated data and socket directories at teardown. The retained CRM
 test database and source files are read-only to this rehearsal.
 
+### Roles readiness in the same fixture
+
+The optional Roles check reads the same synthetic B agent, credential,
+runtime, lease, policy digest, assignment and source revision used by the
+staged handoff. The source verifier runs one SELECT in an in-memory read-only
+transaction. The test compares the stored Roles data before and after the
+inspection. A mismatched task revision, expired binding or revoked credential
+holds B before the predecessor lookup.
+
+The inspector covers only `workflow_crm_task`. Its metadata does not satisfy
+B's signed `workflow_claim` decision or A's protected
+`workflow_crm_result_read` decision. The test substitutes a successful
+readiness result for B's decision and verifies that the handoff stays held,
+without reaching the predecessor lookup. Positive runs still require both
+the existing signed authorization and the separate CRM evidence.
+
+```sh
+export DAO_ROLES_SOURCE=/Users/jhineline/.codex/worktrees/roles-pilot-readiness-20261208
+export ROLES_STAGING_DEPENDENCIES="$PWD/../../unified-login/repos/roles"
+TSX_DISABLE_CACHE=1 /opt/homebrew/opt/node@22/bin/node \
+  --import "$DAO_AI_SOURCE/node_modules/tsx/dist/loader.mjs" \
+  --import "$DAO_ROLES_SOURCE/scripts/staging-existing-deps.mjs" \
+  --test staging/dao-pilot/agent-chain-native.test.mjs
+```
+
+The Roles check requires commit `624e5394b594f3f0d28ff315f41ecfbaaf620078`.
+Use an absolute path for `ROLES_STAGING_DEPENDENCIES` pointing to the existing
+installation with the same lockfile. Add `DAO_COMPOSE_CRM_POSTGRES=1` for the
+protected broker and PostgreSQL variant when its disk check passes. The
+in-memory variant uses an injected signed CRM receipt.
+
 The tests use disposable in-memory data and separate synthetic CRM and Roles
 signers. They exercise the real Workflows assignment handlers and store.
 They cover recipient and policy mismatch, pause and revocation isolation,
