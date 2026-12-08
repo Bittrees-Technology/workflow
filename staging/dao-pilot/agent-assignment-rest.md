@@ -32,28 +32,39 @@ receipt. The stored completion receipt itself remains
 `{ operationId, resultDigest, crmOperationId }`. The staging caller retains
 the route so it can recover the same update and binding after a restart.
 
-## Chain acceptance
+## Staged A → B handoff
 
-The existing generic `workflow_complete` path commits the finished step
-and queues one successor in a single transaction, using the completing
-worker's connection. The CRM-specific path requires an independent signed
-CRM receipt, accepts a one-step workflow, and creates no successor.
+The [local chain adapter](agent-chain.mjs) accepts one synthetic template
+with an approved revision and two exact, distinct routes. Each is a single
+CRM assignment. `completeDaoAgentChain` locks A's run and calls the existing
+CRM completion handler. That handler verifies the independent CRM result
+signature, lease, Roles decision, and source binding before recording
+completion. In the same transaction the adapter saves the original
+completion tuple and approved B route under A's `daoChain` field. That field
+contains the assignment, connection, agent, scope, and policy binding.
+It contains no source result body, bearer, or signed proof.
 
-An approved cross-agent A → B chain still needs a source-approved chain
-revision that binds the committed A receipt to the exact B task revision,
-workflow revision, connection, principal, and action. The existing
-completion and queue transaction would need to consume that binding, and
-the scheduler would need to verify B's fresh source approval and Roles
-authority before dispatch. The fixture proves the present boundary by
-checking that typed CRM intake produces zero jobs for a two-step definition
-and that generic completion queues its successor on the original connection.
-It does not establish natural dispatch or a terminal receipt for a cross-agent
-chain.
+`tickDaoAgentChain` takes the original A run ID and a staging scheduler
+occurrence. It reads the saved handoff and checks that A's authoritative
+receipt still matches. A scheduled call checks the approved template, B's
+current CRM task and approval, fresh signed Roles decision, and the enrolled
+device. It checks the source and Roles again during the existing intake
+handler's protected refresh. B's assignment ID also serves as its stable
+claim operation ID for this fixture. Intake and the dispatched readback are
+committed together. Unavailable or changed authority leaves a visible,
+reason-coded hold. A repeated hold leaves the run revision unchanged. A lost
+reply is reconciled from the committed assignment and run IDs.
+
+The staging caller supplies transaction-bound SQL and trusted readers for
+the current template, CRM approval, and Roles binding. The fixture calls the
+scheduled entry point with disposable data and separate synthetic keys. It
+doesn't start a clock, change a live route, grant authority, or establish
+native scheduler acceptance.
 
 ## Local verification
 
 ```sh
-node --test tests/dao-pilot-agent-rest.test.mjs tests/dao-pilot-crm-trigger.test.mjs tests/device-worker.test.mjs tests/crm-result-lease.test.mjs
+node --test tests/dao-pilot-agent-chain.test.mjs tests/dao-pilot-agent-rest.test.mjs tests/dao-pilot-crm-trigger.test.mjs tests/device-worker.test.mjs tests/crm-result-lease.test.mjs
 ```
 
 The tests use disposable in-memory data and separate synthetic CRM and Roles
@@ -61,5 +72,6 @@ signers. They exercise the real Workflows assignment handlers and store.
 They cover recipient and policy mismatch, pause and revocation isolation,
 missing or mismatched CRM evidence, a binding change at the action boundary,
 readback of a committed result after restoring the route, and duplicate or
-conflicting replay. These checks are local and do not activate any endpoint,
-worker, approval, or schedule.
+conflicting replay. The chain test also forces persistence failures on each
+transaction, replays the original operation after dropping replies, and
+verifies one exact terminal B receipt.

@@ -49,6 +49,44 @@ export function prepareDaoAgentRoute({ enabled = false, input, review } = {}, as
   return { ...ready, pin, routeId };
 }
 
+export function exactDaoAgentAssignment(route) {
+  const { pin, routeId, intake } = route;
+  const { assignment } = intake.body;
+  if (route.disposition !== 'ready' || intake.assignmentId !== assignment.assignmentId
+      || intake.connectionId !== pin.connectionId || assignment.principal !== pin.principal
+      || routeId !== routeDigest(route.namespace, assignment, pin, intake.validUntil)) {
+    throw deny('Reviewed application binding changed.');
+  }
+  return assignment;
+}
+
+export async function requireDaoAgentDecision(route, decision, { action, operationId, parameters }, {
+  sql, readCurrent, decisionKey, clock = Date.now,
+}) {
+  const assignment = exactDaoAgentAssignment(route);
+  const { pin, routeId, intake } = route;
+  const request = decision?.decision?.request;
+  let signed;
+  try { signed = verifyDecision(decision, request, decisionKey, clock()); }
+  catch { throw deny('Current signed Roles decision required.'); }
+  if (!signed.allowed || signed.policyVersion !== pin.policyVersion || signed.policyDigest !== pin.policyDigest
+      || signed.leaseId !== pin.leaseId || request.leaseId !== pin.leaseId || request.delegationId !== null
+      || request.version !== 1 || request.source !== 'mcp.bittrees.org' || request.audience !== DECISION_ENDPOINT
+      || request.principal !== pin.principal || request.credentialId !== pin.credentialId
+      || request.runtimeBindingDigest !== pin.runtimeBindingDigest || request.tenant !== pin.tenant
+      || request.workspace !== pin.workspace || request.project !== 'workflow' || request.stage !== 'execute'
+      || request.resource !== 'workflow:' + assignment.workflowId || request.operationId !== operationId
+      || request.action !== action || request.parametersDigest !== digest(parameters)) {
+    throw deny('Roles decision does not match the reviewed agent, policy or operation.');
+  }
+  const current = await readCurrent(routeId, sql);
+  if (current?.routeId !== routeId || current.state !== 'active'
+      || current.policyVersion !== pin.policyVersion || current.policyDigest !== pin.policyDigest
+      || clock() >= Math.min(intake.validUntil, signed.expiresAt)) {
+    throw deny('Current application binding is held, changed or expired.');
+  }
+}
+
 // Local, default-off dispatcher for a server-owned route. readCurrent reads
 // the exact reviewed application binding afresh, including its pause/revocation
 // state. It is separate from signed Roles authority and creates no grant.
@@ -57,11 +95,8 @@ export async function applyDaoAgentUpdate({ enabled = false, route, update, deci
 } = {}) {
   if (enabled !== true) return { disposition: 'disabled' };
   const message = updateSchema.parse(update);
-  const { pin, routeId, intake } = route;
-  const { assignment } = intake.body;
-  if (routeId !== routeDigest(route.namespace, assignment, pin, intake.validUntil)) {
-    throw deny('Reviewed application binding changed.');
-  }
+  const { pin, routeId } = route;
+  const assignment = exactDaoAgentAssignment(route);
   const destination = recipient.parse(Object.fromEntries(Object.keys(recipient.shape).map(key => [key, pin[key]])));
   if (message.assignmentId !== assignment.assignmentId || canonical(message.recipient) !== canonical(destination)) {
     throw deny('Assignment recipient does not match the reviewed agent.');
@@ -83,29 +118,9 @@ export async function applyDaoAgentUpdate({ enabled = false, route, update, deci
       ? { tool: 'workflow_crm_task', arguments: args }
       : { tool: 'workflow_claim', arguments: { ...args, operationId } };
 
-  const requireCurrent = async () => {
-    const request = decision?.decision?.request;
-    let signed;
-    try { signed = verifyDecision(decision, request, decisionKey, clock()); }
-    catch { throw deny('Current signed Roles decision required.'); }
-    if (!signed.allowed || signed.policyVersion !== pin.policyVersion || signed.policyDigest !== pin.policyDigest
-        || signed.leaseId !== pin.leaseId || request.leaseId !== pin.leaseId || request.delegationId !== null
-        || request.version !== 1 || request.source !== 'mcp.bittrees.org' || request.audience !== DECISION_ENDPOINT
-        || request.principal !== pin.principal || request.credentialId !== pin.credentialId
-        || request.runtimeBindingDigest !== pin.runtimeBindingDigest || request.tenant !== pin.tenant
-        || request.workspace !== pin.workspace || request.project !== 'workflow' || request.stage !== 'execute'
-        || request.resource !== 'workflow:' + assignment.workflowId || request.operationId !== operationId
-        || request.action !== (completion ? 'workflow:complete' : 'workflow:claim')
-        || request.parametersDigest !== digest(parameters)) {
-      throw deny('Roles decision does not match the reviewed agent, policy or operation.');
-    }
-    const current = await readCurrent(routeId);
-    if (current?.routeId !== routeId || current.state !== 'active'
-        || current.policyVersion !== pin.policyVersion || current.policyDigest !== pin.policyDigest
-        || clock() >= Math.min(intake.validUntil, signed.expiresAt)) {
-      throw deny('Current application binding is held, changed or expired.');
-    }
-  };
+  const requireCurrent = () => requireDaoAgentDecision(route, decision, {
+    action: completion ? 'workflow:complete' : 'workflow:claim', operationId, parameters,
+  }, { sql, readCurrent, decisionKey, clock });
   await requireCurrent(); // Receive boundary.
   const options = { token, crmKey, decisionKey, now: clock(), refreshAuthority: async owner => {
     await refreshAuthority(owner);

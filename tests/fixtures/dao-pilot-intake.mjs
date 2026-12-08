@@ -18,8 +18,13 @@ export async function withDaoIntakeFixture(run) {
     for (const path of ['schema.sql', 'sql/partnership-contract.sql']) {
       await db.exec(readFileSync(new URL('../../' + path, import.meta.url), 'utf8'));
     }
-    const sql = (parts, ...args) => sql.query(parts.reduce((q, part, index) => q + (index ? '$' + index : '') + part, ''), args);
-    sql.query = async (statement, args) => (await db.query(statement, args)).rows;
+    const adapter = connection => {
+      const sql = (parts, ...args) => sql.query(parts.reduce((q, part, index) => q + (index ? '$' + index : '') + part, ''), args);
+      sql.query = async (statement, args) => (await connection.query(statement, args)).rows;
+      return sql;
+    };
+    const sql = adapter(db);
+    const transaction = run => db.transaction(tx => run(adapter(tx)));
     const now = new Date().toISOString();
     const source = makeDaoPilotTriggerFixture(now);
     const scope = source.scope;
@@ -70,7 +75,7 @@ export async function withDaoIntakeFixture(run) {
       return intakeCrmAssignment(sql, assignmentId, headers, body, { token, crmKey, refreshAuthority: async () => {} });
     };
     const submit = input => submitPrepared(prepareDaoPilotAssignment(input, new Date().toISOString()));
-    return await run({ source, submit, submitPrepared, sql, now, owner, token, crmKey, issueCrmProof });
+    return await run({ source, submit, submitPrepared, sql, transaction, now, owner, token, crmKey, issueCrmProof });
   } finally {
     await db.close();
   }

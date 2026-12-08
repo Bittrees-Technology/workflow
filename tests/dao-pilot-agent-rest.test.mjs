@@ -1,96 +1,16 @@
 import assert from 'node:assert/strict';
-import { createHash, generateKeyPairSync, randomUUID, sign } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import test from 'node:test';
-import { grantDevice } from '../lib/device-worker.mjs';
-import { canonical, DECISION_ENDPOINT, decisionMessage } from '../lib/device-roles-proof.mjs';
 import { applyDaoAgentUpdate, prepareDaoAgentRoute } from '../staging/dao-pilot/agent-assignment-rest.mjs';
+import { completion, decide, hash, recipient, requestFor, withDaoAgentFixture } from './fixtures/dao-pilot-agents.mjs';
 import { withDaoIntakeFixture } from './fixtures/dao-pilot-intake.mjs';
-
-const hash = value => createHash('sha256').update(canonical(value)).digest('hex');
-const recipient = route => {
-  const { principal, connectionId, tenant, workspace } = route.pin;
-  return { principal, connectionId, tenant, workspace };
-};
-const requestFor = (route, kind, operationId = randomUUID()) => ({
-  kind, assignmentId: route.intake.assignmentId, recipient: recipient(route),
-  ...(kind === 'progress' ? {} : { operationId }),
-});
-
-function decide(keys, route, update, changes = {}) {
-  const { pin } = route;
-  const assignment = route.intake.body.assignment;
-  const base = { connectionId: pin.connectionId, workflowId: assignment.workflowId, assignmentDigest: hash(assignment) };
-  const complete = ['complete', 'completion'].includes(update.kind);
-  const parameters = complete
-    ? { tool: 'workflow_crm_completion', arguments: {
-        runId: update.runId, operationId: update.operationId, method: update.kind === 'complete' ? 'PUT' : 'GET',
-        connectionId: pin.connectionId, assignmentDigest: hash(assignment), leaseId: update.leaseId,
-        crmOperationId: update.crmOperationId, resultDigest: update.resultDigest,
-      } }
-    : update.kind === 'claim'
-      ? { tool: 'workflow_claim', arguments: { ...base, operationId: update.operationId } }
-      : { tool: 'workflow_crm_task', arguments: base };
-  const checkedAt = Date.now();
-  const request = {
-    version: 1, source: 'mcp.bittrees.org', audience: DECISION_ENDPOINT, requestId: randomUUID(),
-    principal: pin.principal, credentialId: pin.credentialId, runtimeBindingDigest: pin.runtimeBindingDigest,
-    leaseId: pin.leaseId, delegationId: null, tenant: pin.tenant, workspace: pin.workspace,
-    project: 'workflow', resource: 'workflow:' + assignment.workflowId,
-    action: complete ? 'workflow:complete' : 'workflow:claim', stage: 'execute',
-    operationId: update.operationId ?? null, parametersDigest: hash(parameters), issuedAt: checkedAt,
-  };
-  const decision = {
-    version: 1, issuer: 'https://roles.bittrees.org', audience: 'https://mcp.bittrees.org',
-    request, allowed: true, requiresSourceAuthorization: true, checkedAt, expiresAt: checkedAt + 5000,
-    policyVersion: pin.policyVersion, policyDigest: pin.policyDigest, leaseId: pin.leaseId, ...changes,
-  };
-  return { decision, signature: sign(null, Buffer.from(decisionMessage(decision)), keys.privateKey).toString('base64') };
-}
 
 test('default-off scoped Workflow seam pins two agents and rechecks independent source authority', async t => {
   assert.deepEqual(prepareDaoAgentRoute(), { disposition: 'disabled' });
   assert.deepEqual(await applyDaoAgentUpdate(), { disposition: 'disabled' });
   const network = t.mock.method(globalThis, 'fetch', () => assert.fail('Unexpected outbound request'));
-  await withDaoIntakeFixture(async ({ source, submitPrepared, sql, now, owner, token, crmKey, issueCrmProof }) => {
-    const second = structuredClone(source);
-    const secondRecipient = {
-      principal: 'agent:' + randomUUID(), connectionId: randomUUID(),
-      workflowId: 'staged-dao-pilot-second', workspaceId: randomUUID(),
-    };
-    const secondSource = { taskId: randomUUID(), projectId: randomUUID(), workspaceId: secondRecipient.workspaceId };
-    Object.assign(second.scope, secondRecipient, { projectId: secondSource.projectId });
-    Object.assign(second.event, secondSource, { eventId: randomUUID() });
-    Object.assign(second.currentTask, secondSource);
-    Object.assign(second.approval, secondRecipient, secondSource, { id: randomUUID() });
-    const [existingPolicy] = await sql`SELECT document FROM roles_authority_policies WHERE digest='fixture-policy'`;
-    const policy = existingPolicy.document;
-    policy.roles.push({ id: 'fixture-second', scope: 'workflow', authentication: 'wallet', actions: ['workflow.execute'] });
-    policy.grants.push({ role: 'fixture-second', principal: owner, resources: [second.scope.workflowId], expiresAt: second.scope.expiresAt });
-    const policyDigest = hash(policy);
-    await sql`INSERT INTO roles_authority_policies VALUES (${policyDigest}, ${policy}::jsonb)`;
-    await sql`UPDATE roles_authority_head SET digest=${policyDigest}`;
-    const workflow = {
-      name: 'Isolated sibling', adapter: 'local-ai',
-      steps: [{ title: 'Review sibling task', description: 'Read only the assigned sibling task.' }],
-    };
-    await sql`INSERT INTO workflow_definitions (id,document) VALUES (${second.scope.workflowId}, ${workflow}::jsonb)`;
-    await grantDevice(sql, owner, {
-      id: second.scope.connectionId, principal: second.scope.principal, workflowId: second.scope.workflowId,
-      tenant: second.scope.tenant, workspace: second.scope.workspaceId, label: 'Fixture sibling',
-      expiresAt: second.scope.expiresAt, confirmed: true,
-    });
-
-    const review = (input, roleId) => ({
-      roleId, approvalId: input.approval.id, principal: input.scope.principal,
-      connectionId: input.scope.connectionId, tenant: input.scope.tenant, workspace: input.scope.workspaceId,
-      policyVersion: 1, policyDigest, leaseId: randomUUID(), credentialId: hash('key:' + roleId),
-      runtimeBindingDigest: hash('runtime:' + roleId),
-    });
-    const firstReview = review(source, 'fixture-executor');
-    const secondReview = review(second, 'fixture-second');
-    const bind = (input, roleReview) => prepareDaoAgentRoute({ enabled: true, input, review: roleReview }, now);
-    const a = bind(source, firstReview);
-    const b = bind(second, secondReview);
+  await withDaoAgentFixture(async ({ source, submitPrepared, sql, token, crmKey, issueCrmProof,
+    a, b, bind, secondReview, policyDigest, keys, decisionKey, current, readCurrent }) => {
     assert.equal(a.disposition, 'ready');
     assert.equal(b.disposition, 'ready');
     assert.equal(bind(source, secondReview).reason, 'agent-review-mismatch');
@@ -100,16 +20,9 @@ test('default-off scoped Workflow seam pins two agents and rechecks independent 
     const bRun = await submitPrepared(b);
     assert.deepEqual(await submitPrepared(a), { runId: aRun.runId, replayed: true });
 
-    const keys = generateKeyPairSync('ed25519');
-    const decisions = keys.publicKey.export({ type: 'spki', format: 'pem' });
-    const current = new Map([[a.routeId, 'active'], [b.routeId, 'active']]);
-    const readCurrent = async routeId => {
-      const [head] = await sql`SELECT revision,digest FROM roles_authority_head WHERE singleton=true`;
-      return { routeId, state: current.get(routeId), policyVersion: head.revision, policyDigest: head.digest };
-    };
     const invoke = (route, update, { decision = decide(keys, route, update), refreshAuthority = async () => {} } = {}) =>
       applyDaoAgentUpdate({ enabled: true, route, update, decision }, {
-        sql, token, crmKey, decisionKey: decisions, readCurrent, refreshAuthority,
+        sql, token, crmKey, decisionKey, readCurrent, refreshAuthority,
       });
 
     const firstClaim = requestFor(a, 'claim');
@@ -134,23 +47,9 @@ test('default-off scoped Workflow seam pins two agents and rechecks independent 
     current.set(a.routeId, 'revoked');
     await assert.rejects(invoke(a, firstClaim), /binding is held/);
 
-    function completion(route, claimReceipt, changes = {}) {
-      const message = {
-        ...requestFor(route, 'complete'), runId: claimReceipt.effect.runId,
-        leaseId: claimReceipt.effect.leaseId, leaseExpiresAt: claimReceipt.effect.expiresAt,
-        crmOperationId: randomUUID(), resultDigest: hash('independently reviewed fixture note'), ...changes,
-      };
-      message.crmProof = issueCrmProof({
-        kind: 'result-receipt', runId: message.runId, leaseId: message.leaseId,
-        connectionId: route.pin.connectionId, assignmentDigest: hash(route.intake.body.assignment),
-        crmOperationId: message.crmOperationId, resultDigest: message.resultDigest,
-      }, route.intake.validUntil);
-      return message;
-    }
-
-    const finish = completion(b, claimB);
+    const finish = completion(issueCrmProof, b, claimB);
     await assert.rejects(invoke(b, { ...finish, crmProof: 'e30' }), /CRM proof/);
-    const wrongSourceResult = completion(b, claimB, { resultDigest: hash('other source result') });
+    const wrongSourceResult = completion(issueCrmProof, b, claimB, { resultDigest: hash('other source result') });
     await assert.rejects(invoke(b, { ...finish, crmProof: wrongSourceResult.crmProof }), /receipt mismatch/);
     await assert.rejects(invoke(b, finish, { refreshAuthority: async () => { current.set(b.routeId, 'paused'); } }), /binding is held/);
     const [before] = await sql`SELECT document->>'status' AS status FROM workflow_runs WHERE id=${bRun.runId}::uuid`;
@@ -162,7 +61,7 @@ test('default-off scoped Workflow seam pins two agents and rechecks independent 
     const confirmed = await invoke(restored, { ...finish, kind: 'completion' });
     assert.deepEqual(confirmed, completed);
     assert.deepEqual(await invoke(b, finish), completed);
-    const conflicting = completion(b, claimB, { operationId: finish.operationId, resultDigest: hash('conflicting note') });
+    const conflicting = completion(issueCrmProof, b, claimB, { operationId: finish.operationId, resultDigest: hash('conflicting note') });
     await assert.rejects(invoke(b, conflicting), /Completion, lease or authority changed/);
 
     const jobs = await sql`SELECT connection_id, state, attempts FROM workflow_device_jobs`;
