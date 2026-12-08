@@ -7,7 +7,7 @@ import { grantDevice } from '../../lib/device-worker.mjs';
 import { prepareDaoPilotAssignment } from '../../staging/dao-pilot/crm-trigger.mjs';
 import { makeDaoPilotTriggerFixture } from '../../staging/dao-pilot/trigger-fixture.mjs';
 
-export async function withDaoIntakeFixture(run, { validForMs } = {}) {
+export async function withDaoIntakeFixture(run, { validForMs, crmKeys } = {}) {
   const db = new PGlite();
   try {
     await db.exec(`
@@ -54,7 +54,7 @@ export async function withDaoIntakeFixture(run, { validForMs } = {}) {
       expiresAt: scope.expiresAt, confirmed: true,
     });
 
-    const keys = generateKeyPairSync('ed25519');
+    const keys = crmKeys ?? generateKeyPairSync('ed25519');
     const token = randomBytes(32).toString('hex');
     const crmKey = keys.publicKey.export({ format: 'pem', type: 'spki' });
     const issueCrmProof = (fields, validUntil) => {

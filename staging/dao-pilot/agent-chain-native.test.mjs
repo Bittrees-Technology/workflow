@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import test from 'node:test';
@@ -10,6 +10,7 @@ import {
 } from '../../tests/fixtures/dao-pilot-agents.mjs';
 import { applyDaoAgentUpdate } from './agent-assignment-rest.mjs';
 import { completeDaoAgentChain, DAO_AGENT_CHAIN_TEMPLATE, tickDaoAgentChain } from './agent-chain.mjs';
+import { openDisposableCrm, protectedCrmPredecessor } from './crm-postgres-source.fixture.mjs';
 
 const sourceTemplate = { id: DAO_AGENT_CHAIN_TEMPLATE, revision: 1 };
 const approveTemplate = source => {
@@ -42,7 +43,7 @@ async function naturalCycle(service, timerSource) {
   }
 }
 
-test('natural native cycles enforce the predecessor and recover one B after a lost dispatch reply', { timeout: 95_000 }, async t => {
+test('natural native cycles enforce the predecessor and recover one B after a lost dispatch reply', { timeout: 105_000 }, async t => {
   const { DAO_AI_SOURCE: ai, DAO_CRM_SOURCE: crm } = process.env;
   assert.ok(ai && crm, 'Point DAO_AI_SOURCE and DAO_CRM_SOURCE at the reviewed local fixture sources');
   const network = t.mock.method(globalThis, 'fetch', () => assert.fail('Unexpected outbound request'));
@@ -56,6 +57,11 @@ test('natural native cycles enforce the predecessor and recover one B after a lo
   const nativeSource = readFileSync(local(ai, 'apps/companion/start.ts'), 'utf8');
   const timer = nativeSource.match(/^const assignmentTimer = setInterval\([\s\S]*?^}, 30000\);/m)?.[0];
   assert.ok(timer, 'Expected the reviewed native assignment timer');
+  const postgres = process.env.DAO_COMPOSE_CRM_POSTGRES === '1' ? await openDisposableCrm(crm) : null;
+  if (postgres) t.after(() => postgres.close());
+  const aDevice = postgres && generateKeyPairSync('ed25519');
+  const firstCredentialId = aDevice && createHash('sha256')
+    .update(aDevice.publicKey.export({ type: 'spki', format: 'pem' })).digest('hex');
 
   await withDaoAgentFixture(async fixture => {
     const { a, b, second, secondReview, sql, submitPrepared, keys, issueCrmProof, crmKey, current } = fixture;
@@ -70,11 +76,27 @@ test('natural native cycles enforce the predecessor and recover one B after a lo
       enabled: true, route, update, decision: decide(keys, route, update),
     }, options);
     const claimA = await invoke(a, requestFor(a, 'claim'));
-    const completeA = completion(issueCrmProof, a, claimA);
+    const resultA = { summary: 'Synthetic predecessor proof; owner review only.' };
+    const completeA = completion(issueCrmProof, a, claimA, { resultDigest: hash(resultA) });
+    const jobs = (connection = sql) => connection`SELECT run_id,state,attempts FROM workflow_device_jobs WHERE connection_id=${b.pin.connectionId}::uuid`;
+    let activeTransaction;
+    let terminalRead;
+    const source = postgres && await protectedCrmPredecessor(postgres, a, aDevice, {
+      assignmentDigest: hash(a.intake.body.assignment), connectionId: a.pin.connectionId,
+      runId, leaseId: claimA.effect.leaseId, crmOperationId: completeA.crmOperationId,
+    }, resultA, async () => {
+      assert.ok(activeTransaction);
+      assert.deepEqual(await jobs(activeTransaction), terminalRead ?? []);
+    });
+    if (source) {
+      assert.equal(source.original.receipt.resultDigest, completeA.resultDigest);
+      completeA.crmProof = Buffer.from(JSON.stringify(source.original.envelope)).toString('base64url');
+    }
     await completeDaoAgentChain({
       enabled: true, template, first: a, next: b, update: completeA, decision: decide(keys, a, completeA),
     }, options);
     await deny();
+    await postgres?.restart();
 
     let mode = 'wrong-receipt';
     let predecessorReads = 0;
@@ -89,6 +111,7 @@ test('natural native cycles enforce the predecessor and recover one B after a lo
         assignmentDigest: hash(a.intake.body.assignment), connectionId: a.pin.connectionId, runId,
         leaseId: claimA.effect.leaseId, crmOperationId: completeA.crmOperationId, resultDigest: completeA.resultDigest,
       });
+      if (source) return source.lookup(operation, mode);
       if (mode === 'revoked-source') return { state: 'held' };
       const fields = mode === 'wrong-receipt' ? { ...expected, resultDigest: hash('other result') } : expected;
       const packet = issueCrmProof({ kind: 'result-receipt', ...fields }, a.intake.validUntil);
@@ -98,6 +121,11 @@ test('natural native cycles enforce the predecessor and recover one B after a lo
     };
     const tick = () => tickDaoAgentChain({ enabled: true, occurrence: 'scheduled', runId }, {
       ...options, readPredecessor, predecessorReference: crmPredecessorReference,
+      transaction: work => fixture.transaction(async connection => {
+        activeTransaction = connection;
+        try { return await work(connection); }
+        finally { activeTransaction = undefined; }
+      }),
       readTarget: async () => ({
         input: second, review: secondReview, decision: decide(keys, b, requestFor(b, 'claim', assignment.assignmentId)),
         crmProof: issueCrmProof({
@@ -105,8 +133,10 @@ test('natural native cycles enforce the predecessor and recover one B after a lo
         }, b.intake.validUntil),
       }),
     });
-    const jobs = () => sql`SELECT run_id,state,attempts FROM workflow_device_jobs WHERE connection_id=${b.pin.connectionId}::uuid`;
-    for (mode of ['wrong-receipt', 'expired', 'revoked-source']) {
+    const rejectedModes = source
+      ? ['wrong-receipt', 'expired', 'revoked-enrollment', 'uncertain']
+      : ['wrong-receipt', 'expired', 'revoked-source'];
+    for (mode of rejectedModes) {
       assert.equal((await tick()).reason, 'predecessor-unverified', mode);
       await deny();
       assert.deepEqual(await jobs(), []);
@@ -115,7 +145,8 @@ test('natural native cycles enforce the predecessor and recover one B after a lo
     current.set(b.routeId, 'revoked');
     assert.equal((await tick()).reason, 'target-authorization-rejected');
     current.set(b.routeId, 'active');
-    assert.equal(predecessorReads, 3);
+    assert.equal(predecessorReads, rejectedModes.length);
+    if (source) assert.equal(source.reads, 3, 'Revoked enrollment was held before source read');
 
     let claimB, written, terminal;
     let losesReply = true;
@@ -221,11 +252,29 @@ test('natural native cycles enforce the predecessor and recover one B after a lo
     assert.equal(recovered.status.assignments[0].phase, 'completed', JSON.stringify(recovered.status));
     assert.equal(recovered.status.assignments[0].modelGenerations, 1);
     assert.equal(intakeCount, 1);
-    assert.equal(predecessorReads, 4, 'Recovery used the committed dispatch without reauthorizing A');
+    assert.equal(predecessorReads, rejectedModes.length + 1, 'Recovery used the committed dispatch without reauthorizing A');
     assert.deepEqual(await jobs(), [{ run_id: queued.run_id, state: 'completed', attempts: 1 }]);
     const receipt = await invoke(b, { ...terminal, kind: 'completion' });
     assert.deepEqual(receipt.effect, { operationId: terminal.operationId, resultDigest: written.resultDigest });
+    if (source) {
+      assert.equal(source.reads, 4);
+      await source.changeConsent('revoke');
+      terminalRead = await jobs();
+      activeTransaction = sql;
+      assert.deepEqual(await source.lookup({
+        kind: 'receipt', assignmentId: a.intake.assignmentId, runId,
+        leaseId: claimA.effect.leaseId, crmOperationId: completeA.crmOperationId,
+      }, 'revoked-source'), { state: 'held' });
+      activeTransaction = undefined;
+      assert.equal(source.revoked, 1, 'The CRM handler rejected the revoked consent');
+      assert.deepEqual(await jobs(), terminalRead);
+      const { rows } = await postgres.pool().query(
+        "SELECT (SELECT count(*)::int FROM records WHERE kind='notes') AS notes,(SELECT count(*)::int FROM crm_workflow_result_receipts) AS receipts",
+      );
+      assert.deepEqual(rows, [{ notes: 1, receipts: 1 }]);
+      t.diagnostic(`PostgreSQL ${postgres.version} private socket restarted, one CRM A receipt, ${source.reads} protected reads`);
+    }
     t.diagnostic(`Two natural cycles (${lost.elapsedMs}ms / ${recovered.elapsedMs}ms), one B job, one terminal receipt`);
-  }, approveTemplate, { validForMs: 95_000 });
+  }, approveTemplate, { validForMs: 95_000, crmKeys: postgres?.crm, firstCredentialId });
   assert.equal(network.mock.callCount(), 0);
 });

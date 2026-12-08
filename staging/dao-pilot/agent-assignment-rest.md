@@ -73,10 +73,19 @@ committed assignment and run IDs.
 The staging caller supplies transaction-bound SQL and trusted readers for the
 template, CRM approval, and Roles binding. The native rehearsal runs the
 companion source's existing 30-second assignment timer and actual assignment
-service with in-memory storage, a stubbed protected CRM read, synthetic model
-output and a separate validator. It drops a reply after release and starts a
-fresh assignment service against the same committed Workflows state. There is
-no installed app, persistent schedule, real CRM connection or live authority.
+service with in-memory storage, synthetic model output and a separate validator.
+It drops a reply after release and starts a fresh assignment service against the
+same committed Workflows state.
+
+The optional composed rehearsal uses the protected MCP predecessor broker
+and reuses the pinned CRM PostgreSQL fixture setup. A test-only bridge binds
+the synthetic A assignment and forwards the broker's existing signed Roles
+decision to the actual CRM source handler. The handler writes A's result to a
+private Unix-socket cluster, then issues fresh signed receipts after the cluster
+restarts. The successful lookup happens while B still has zero jobs. During
+successor admission, the verifier releases only the compact reference. B's CRM
+and model operations use in-memory fixtures. The rehearsal has no installed app,
+persistent schedule, external network requests or live authority.
 
 ## Local verification
 
@@ -94,6 +103,13 @@ TSX_DISABLE_CACHE=1 /opt/homebrew/opt/node@22/bin/node \
   --import "$DAO_AI_SOURCE/node_modules/tsx/dist/loader.mjs" \
   --test staging/dao-pilot/agent-chain-native.test.mjs
 ```
+
+Set `DAO_COMPOSE_CRM_POSTGRES=1` on the same command to use the protected broker
+and disposable PostgreSQL source. This option uses the installed PostgreSQL 16
+tools, checks for a 256 MiB allowance above the 20 GiB reserve and registers its
+unique data directory before initializing it. The fixture stops PostgreSQL and
+removes the generated data and socket directories at teardown. The retained CRM
+test database and source files are read-only to this rehearsal.
 
 The tests use disposable in-memory data and separate synthetic CRM and Roles
 signers. They exercise the real Workflows assignment handlers and store.

@@ -100,7 +100,9 @@ export function withDaoAgentFixture(run, configureTarget = () => {}, fixtureOpti
     const review = (input, roleId) => ({
       roleId, approvalId: input.approval.id, principal: input.scope.principal,
       connectionId: input.scope.connectionId, tenant: input.scope.tenant, workspace: input.scope.workspaceId,
-      policyVersion: 1, policyDigest, leaseId: randomUUID(), credentialId: hash('key:' + roleId),
+      policyVersion: 1, policyDigest, leaseId: randomUUID(),
+      credentialId: roleId === 'fixture-executor' && fixtureOptions?.firstCredentialId
+        ? fixtureOptions.firstCredentialId : hash('key:' + roleId),
       runtimeBindingDigest: hash('runtime:' + roleId),
     });
     const firstReview = review(source, 'fixture-executor');
