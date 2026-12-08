@@ -7,7 +7,7 @@ import { grantDevice } from '../../lib/device-worker.mjs';
 import { prepareDaoPilotAssignment } from '../../staging/dao-pilot/crm-trigger.mjs';
 import { makeDaoPilotTriggerFixture } from '../../staging/dao-pilot/trigger-fixture.mjs';
 
-export async function withDaoIntakeFixture(run) {
+export async function withDaoIntakeFixture(run, { validForMs } = {}) {
   const db = new PGlite();
   try {
     await db.exec(`
@@ -27,6 +27,11 @@ export async function withDaoIntakeFixture(run) {
     const transaction = run => db.transaction(tx => run(adapter(tx)));
     const now = new Date().toISOString();
     const source = makeDaoPilotTriggerFixture(now);
+    if (validForMs !== undefined) {
+      const expiry = new Date(Date.parse(now) + validForMs).toISOString();
+      source.scope.expiresAt = expiry;
+      source.approval.expiresAt = expiry;
+    }
     const scope = source.scope;
     const owner = '0x' + 'a'.repeat(40);
     const policy = {

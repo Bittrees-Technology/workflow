@@ -1,0 +1,231 @@
+import assert from 'node:assert/strict';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import test from 'node:test';
+import { pathToFileURL } from 'node:url';
+import { runInNewContext } from 'node:vm';
+import {
+  completion, decide, hash, requestFor, reserveDaoSuccessor, withDaoAgentFixture,
+} from '../../tests/fixtures/dao-pilot-agents.mjs';
+import { applyDaoAgentUpdate } from './agent-assignment-rest.mjs';
+import { completeDaoAgentChain, DAO_AGENT_CHAIN_TEMPLATE, tickDaoAgentChain } from './agent-chain.mjs';
+
+const sourceTemplate = { id: DAO_AGENT_CHAIN_TEMPLATE, revision: 1 };
+const approveTemplate = source => {
+  const { previousRevision, previouslyReady, ready, ...event } = source.event;
+  source.event = { ...event, kind: 'template-started', template: sourceTemplate };
+  source.approval.template = sourceTemplate;
+};
+const local = (root, path) => pathToFileURL(resolve(root, path));
+
+async function naturalCycle(service, timerSource) {
+  let wakeCount = 0;
+  let deadline;
+  let nativeTimer;
+  const startedAt = Date.now();
+  try {
+    await new Promise((done, reject) => {
+      deadline = setTimeout(() => reject(Error('Native cycle did not settle')), 42_000);
+      nativeTimer = runInNewContext(timerSource + '\nassignmentTimer;', {
+        setInterval, started: false, startupFixtureBuild: true, assignmentServiceFixture: { natural: true }, stopping: false,
+        console: { error(label) { assert.equal(label, 'ASSIGNMENT_NATURAL_TICK'); wakeCount++; } },
+        assignments: { tick: () => service.tick().then(done, reject) },
+      });
+    });
+    assert.equal(wakeCount, 1);
+    assert.ok(Date.now() - startedAt >= 30_000);
+    return Date.now() - startedAt;
+  } finally {
+    clearInterval(nativeTimer);
+    clearTimeout(deadline);
+  }
+}
+
+test('natural native cycles enforce the predecessor and recover one B after a lost dispatch reply', { timeout: 95_000 }, async t => {
+  const { DAO_AI_SOURCE: ai, DAO_CRM_SOURCE: crm } = process.env;
+  assert.ok(ai && crm, 'Point DAO_AI_SOURCE and DAO_CRM_SOURCE at the reviewed local fixture sources');
+  const network = t.mock.method(globalThis, 'fetch', () => assert.fail('Unexpected outbound request'));
+  const [{ AssignmentService }, { Vault }, { immediateTurn }, { crmPredecessorReference, verifyCrmPredecessorReference }] =
+    await Promise.all([
+      import(local(ai, 'modules/task-sync/assignment-service.ts')),
+      import(local(ai, 'modules/storage/vault.ts')),
+      import(local(ai, 'modules/models/local-turns.ts')),
+      import(local(crm, 'lib/crm-predecessor-reference.mjs')),
+    ]);
+  const nativeSource = readFileSync(local(ai, 'apps/companion/start.ts'), 'utf8');
+  const timer = nativeSource.match(/^const assignmentTimer = setInterval\([\s\S]*?^}, 30000\);/m)?.[0];
+  assert.ok(timer, 'Expected the reviewed native assignment timer');
+
+  await withDaoAgentFixture(async fixture => {
+    const { a, b, second, secondReview, sql, submitPrepared, keys, issueCrmProof, crmKey, current } = fixture;
+    await reserveDaoSuccessor(sql, a, b);
+    const deny = () => assert.rejects(submitPrepared(b), /Assignment, workflow or authority changed/);
+    await deny();
+    const first = await submitPrepared(a);
+    const runId = first.runId;
+    const template = { ...sourceTemplate, firstRouteId: a.routeId, nextRouteId: b.routeId };
+    const options = { ...fixture, readTemplate: async () => template, refreshAuthority: async () => {} };
+    const invoke = (route, update) => applyDaoAgentUpdate({
+      enabled: true, route, update, decision: decide(keys, route, update),
+    }, options);
+    const claimA = await invoke(a, requestFor(a, 'claim'));
+    const completeA = completion(issueCrmProof, a, claimA);
+    await completeDaoAgentChain({
+      enabled: true, template, first: a, next: b, update: completeA, decision: decide(keys, a, completeA),
+    }, options);
+    await deny();
+
+    let mode = 'wrong-receipt';
+    let predecessorReads = 0;
+    const assignment = b.intake.body.assignment;
+    const readPredecessor = async (operation, expected) => {
+      predecessorReads++;
+      assert.deepEqual(operation, {
+        kind: 'receipt', assignmentId: a.intake.assignmentId, runId,
+        leaseId: claimA.effect.leaseId, crmOperationId: completeA.crmOperationId,
+      });
+      assert.deepEqual(expected, {
+        assignmentDigest: hash(a.intake.body.assignment), connectionId: a.pin.connectionId, runId,
+        leaseId: claimA.effect.leaseId, crmOperationId: completeA.crmOperationId, resultDigest: completeA.resultDigest,
+      });
+      if (mode === 'revoked-source') return { state: 'held' };
+      const fields = mode === 'wrong-receipt' ? { ...expected, resultDigest: hash('other result') } : expected;
+      const packet = issueCrmProof({ kind: 'result-receipt', ...fields }, a.intake.validUntil);
+      const envelope = JSON.parse(Buffer.from(packet, 'base64url'));
+      const at = mode === 'expired' ? envelope.proof.expiresAt : Date.now();
+      return verifyCrmPredecessorReference(envelope, expected, crmKey, at);
+    };
+    const tick = () => tickDaoAgentChain({ enabled: true, occurrence: 'scheduled', runId }, {
+      ...options, readPredecessor, predecessorReference: crmPredecessorReference,
+      readTarget: async () => ({
+        input: second, review: secondReview, decision: decide(keys, b, requestFor(b, 'claim', assignment.assignmentId)),
+        crmProof: issueCrmProof({
+          kind: 'assignment', connectionId: b.pin.connectionId, assignmentDigest: hash(assignment),
+        }, b.intake.validUntil),
+      }),
+    });
+    const jobs = () => sql`SELECT run_id,state,attempts FROM workflow_device_jobs WHERE connection_id=${b.pin.connectionId}::uuid`;
+    for (mode of ['wrong-receipt', 'expired', 'revoked-source']) {
+      assert.equal((await tick()).reason, 'predecessor-unverified', mode);
+      await deny();
+      assert.deepEqual(await jobs(), []);
+    }
+    mode = 'current';
+    current.set(b.routeId, 'revoked');
+    assert.equal((await tick()).reason, 'target-authorization-rejected');
+    current.set(b.routeId, 'active');
+    assert.equal(predecessorReads, 3);
+
+    let claimB, written, terminal;
+    let losesReply = true;
+    let intakeCount = 0;
+    const modelDigest = 'a'.repeat(64);
+    const validator = { id: 'fixture-review', revision: 'b'.repeat(64) };
+    const instruction = 'Supply the synthetic B result.';
+    const result = { summary: 'Synthetic B completed.' };
+    const runNative = async () => {
+      const epoch = randomUUID();
+      let brokerFailure;
+      const execute = async op => {
+        if (op.kind === 'review') {
+          const released = await tick();
+          assert.equal(released.state, 'dispatched');
+          assert.equal(released.operationId, completeA.operationId);
+          assert.equal(released.assignmentId, assignment.assignmentId);
+          if (losesReply) return Response.json({}, { status: 503 });
+          return Response.json({ review: {
+            version: 1, epoch, approvedAt: Date.now(), expiresAt: Date.now() + 60_000,
+            profileId: 'fixture', modelDigest, validator, assignments: [assignment],
+          } });
+        }
+        assert.equal(op.epoch, epoch);
+        if (op.kind === 'authorize') {
+          assert.deepEqual(op.binding.assignment, assignment);
+          return Response.json({ authorized: true });
+        }
+        if (op.kind === 'model-admit') {
+          assert.deepEqual(op.binding.assignment, assignment);
+          const checkedAt = Date.now();
+          return Response.json({ authorized: true, checkedAt, expiresAt: checkedAt + 900 });
+        }
+        if (op.kind === 'validate') {
+          assert.deepEqual(op.input.assignment, assignment);
+          assert.deepEqual(op.input.result, result);
+          assert.equal(op.input.inputDigest, hash(instruction));
+          const checkedAt = Date.now();
+          return Response.json({ validation: {
+            accepted: true, validatorId: validator.id, validatorRevision: validator.revision,
+            assignmentDigest: hash(assignment), crmOperationId: op.input.crmOperationId,
+            inputDigest: hash(instruction), resultDigest: hash(result), checkedAt, expiresAt: checkedAt + 5000,
+          } });
+        }
+        assert.equal(op.kind, 'assignment');
+        const input = op.input;
+        assert.equal(input.assignmentId, assignment.assignmentId);
+        if (input.kind === 'intake') {
+          intakeCount++;
+          const existing = await submitPrepared(b);
+          assert.equal(existing.replayed, true);
+          return Response.json(existing);
+        }
+        if (input.kind === 'task') return Response.json({ assignment, instruction });
+        if (input.kind === 'claim') {
+          assert.equal(claimB, undefined);
+          claimB = await invoke(b, requestFor(b, 'claim', input.operationId));
+          return Response.json(claimB.effect);
+        }
+        assert.equal(input.runId, claimB.effect.runId);
+        assert.equal(input.leaseId, claimB.effect.leaseId);
+        if (input.kind === 'write') {
+          assert.equal(written, undefined);
+          assert.deepEqual(input.result, result);
+          written = { operationId: input.crmOperationId, resultDigest: hash(result) };
+          return Response.json(written);
+        }
+        assert.equal(input.crmOperationId, written.operationId);
+        if (input.kind === 'receipt') return Response.json(written);
+        assert.equal(input.kind, 'complete');
+        assert.equal(terminal, undefined);
+        assert.equal(input.resultDigest, written.resultDigest);
+        terminal = completion(issueCrmProof, b, claimB, {
+          operationId: input.operationId, crmOperationId: written.operationId, resultDigest: written.resultDigest,
+        });
+        return Response.json((await invoke(b, terminal)).effect);
+      };
+      const service = new AssignmentService({
+        path: ':memory:', runnerPath: ':memory:', vault: new Vault(randomBytes(32)),
+        runtime: { pin: async () => ({ digest: modelDigest }), generate: async () => JSON.stringify(result) },
+        profile: () => ({}), turn: immediateTurn, admission: () => true,
+        client: { execute: async op => {
+          try { return await execute(op); }
+          catch (error) {
+            brokerFailure = error;
+            throw error;
+          }
+        } },
+      });
+      try {
+        const elapsedMs = await naturalCycle(service, timer);
+        if (brokerFailure) throw brokerFailure;
+        return { elapsedMs, status: service.status() };
+      } finally { await service.close(); }
+    };
+    const lost = await runNative();
+    assert.equal(lost.status.phase, 'held');
+    const [queued] = await jobs();
+    assert.deepEqual(await jobs(), [{ run_id: queued.run_id, state: 'queued', attempts: 0 }]);
+    assert.equal(intakeCount, 0);
+    losesReply = false;
+    const recovered = await runNative();
+    assert.equal(recovered.status.assignments[0].phase, 'completed', JSON.stringify(recovered.status));
+    assert.equal(recovered.status.assignments[0].modelGenerations, 1);
+    assert.equal(intakeCount, 1);
+    assert.equal(predecessorReads, 4, 'Recovery used the committed dispatch without reauthorizing A');
+    assert.deepEqual(await jobs(), [{ run_id: queued.run_id, state: 'completed', attempts: 1 }]);
+    const receipt = await invoke(b, { ...terminal, kind: 'completion' });
+    assert.deepEqual(receipt.effect, { operationId: terminal.operationId, resultDigest: written.resultDigest });
+    t.diagnostic(`Two natural cycles (${lost.elapsedMs}ms / ${recovered.elapsedMs}ms), one B job, one terminal receipt`);
+  }, approveTemplate, { validForMs: 95_000 });
+  assert.equal(network.mock.callCount(), 0);
+});

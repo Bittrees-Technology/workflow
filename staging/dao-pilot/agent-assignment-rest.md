@@ -36,7 +36,14 @@ the route so it can recover the same update and binding after a restart.
 
 The [local chain adapter](agent-chain.mjs) accepts one synthetic template
 with an approved revision and two exact, distinct routes. Each is a single
-CRM assignment. `completeDaoAgentChain` locks A's run and calls the existing
+CRM assignment. The fixture reserves B's workflow definition before A starts.
+Its `daoPredecessor` marker pins A's original assignment ID and B's reviewed
+route ID under the same workflow owner. Typed intake checks that reservation
+even before an A run exists. After release it can only return the B run stored
+on the committed handoff. A caller cannot submit a predecessor field in
+the intake payload.
+
+`completeDaoAgentChain` locks A's run and calls the existing
 CRM completion handler. That handler verifies the independent CRM result
 signature, lease, Roles decision, and source binding before recording
 completion. In the same transaction the adapter saves the original
@@ -46,25 +53,46 @@ It contains no source result body, bearer, or signed proof.
 
 `tickDaoAgentChain` takes the original A run ID and a staging scheduler
 occurrence. It reads the saved handoff and checks that A's authoritative
-receipt still matches. A scheduled call checks the approved template, B's
-current CRM task and approval, fresh signed Roles decision, and the enrolled
-device. It checks the source and Roles again during the existing intake
-handler's protected refresh. B's assignment ID also serves as its stable
-claim operation ID for this fixture. Intake and the dispatched readback are
-committed together. Unavailable or changed authority leaves a visible,
-reason-coded hold. A repeated hold leaves the run revision unchanged. A lost
-reply is reconciled from the committed assignment and run IDs.
+receipt still matches. The protected lookup reads A's original CRM operation.
+It verifies the source-signed envelope with the canonical CRM verifier and
+returns a compact reference. Workflows independently derives the expected
+reference from A's committed run, lease, connection, assignment and CRM receipt.
+The reference confers no standalone authority.
 
-The staging caller supplies transaction-bound SQL and trusted readers for
-the current template, CRM approval, and Roles binding. The fixture calls the
-scheduled entry point with disposable data and separate synthetic keys. It
-doesn't start a clock, change a live route, grant authority, or establish
-native scheduler acceptance.
+The scheduled action checks the approved template, B's current CRM task and
+approval, fresh signed Roles decision, and enrolled device. It rechecks template,
+source and Roles after the predecessor lookup inside the existing intake handler.
+The original B assignment ID scopes admission. The native runner keeps its own
+original claim and completion IDs. The staged scheduler passes A's run ID to
+intake internally while holding its lock, then commits the B queue entry and
+dispatched receipt together. It stores only the compact predecessor reference.
+Unavailable or changed authority leaves a visible hold. Repeated polls of the
+same hold leave the run revision unchanged. A lost reply is reconciled from the
+committed assignment and run IDs.
+
+The staging caller supplies transaction-bound SQL and trusted readers for the
+template, CRM approval, and Roles binding. The native rehearsal runs the
+companion source's existing 30-second assignment timer and actual assignment
+service with in-memory storage, a stubbed protected CRM read, synthetic model
+output and a separate validator. It drops a reply after release and starts a
+fresh assignment service against the same committed Workflows state. There is
+no installed app, persistent schedule, real CRM connection or live authority.
 
 ## Local verification
 
 ```sh
 node --test tests/dao-pilot-agent-chain.test.mjs tests/dao-pilot-agent-rest.test.mjs tests/dao-pilot-crm-trigger.test.mjs tests/device-worker.test.mjs tests/crm-result-lease.test.mjs
+```
+
+Run the two real 30-second cycles from this Workflows checkout with the
+existing Node 22 and `tsx` installation:
+
+```sh
+export DAO_AI_SOURCE=/Users/jhineline/.codex/worktrees/dao-observer-20261207/ai
+export DAO_CRM_SOURCE=../../crm-precommit-defensive-2026-12-07
+TSX_DISABLE_CACHE=1 /opt/homebrew/opt/node@22/bin/node \
+  --import "$DAO_AI_SOURCE/node_modules/tsx/dist/loader.mjs" \
+  --test staging/dao-pilot/agent-chain-native.test.mjs
 ```
 
 The tests use disposable in-memory data and separate synthetic CRM and Roles

@@ -5,7 +5,7 @@ import { applyDaoAgentUpdate } from '../staging/dao-pilot/agent-assignment-rest.
 import {
   completeDaoAgentChain, DAO_AGENT_CHAIN_TEMPLATE, tickDaoAgentChain,
 } from '../staging/dao-pilot/agent-chain.mjs';
-import { completion, decide, hash, requestFor, withDaoAgentFixture } from './fixtures/dao-pilot-agents.mjs';
+import { completion, decide, hash, requestFor, reserveDaoSuccessor, withDaoAgentFixture } from './fixtures/dao-pilot-agents.mjs';
 
 const sourceTemplate = { id: DAO_AGENT_CHAIN_TEMPLATE, revision: 1 };
 const approveTemplate = source => {
@@ -34,9 +34,25 @@ test('one approved two-agent template atomically closes A and schedules exactly 
     sql, transaction, token, crmKey, submitPrepared,
   }) => {
     const template = { ...sourceTemplate, firstRouteId: a.routeId, nextRouteId: b.routeId };
+    await reserveDaoSuccessor(sql, a, b);
+    await assert.rejects(submitPrepared(b), /Assignment, workflow or authority changed/);
     let activeTemplate = template;
     const readTemplate = async () => activeTemplate;
-    const options = { sql, transaction, readTemplate, token, crmKey, decisionKey, readCurrent, refreshAuthority: async () => {} };
+    const predecessor = { version: 1, source: 'crm', referenceId: hash('exact synthetic predecessor') };
+    const options = {
+      sql, transaction, readTemplate, token, crmKey, decisionKey, readCurrent, refreshAuthority: async () => {},
+      predecessorReference: () => predecessor,
+      readPredecessor: async (operation, expected) => {
+        assert.deepEqual(operation, {
+          kind: 'receipt', assignmentId: a.intake.assignmentId, runId, leaseId: finishA.leaseId, crmOperationId: finishA.crmOperationId,
+        });
+        assert.deepEqual(expected, {
+          assignmentDigest: hash(a.intake.body.assignment), connectionId: a.pin.connectionId, runId, leaseId: finishA.leaseId,
+          crmOperationId: finishA.crmOperationId, resultDigest: finishA.resultDigest,
+        });
+        return predecessor;
+      },
+    };
     const invoke = (route, update) =>
       applyDaoAgentUpdate({ enabled: true, route, update, decision: decide(keys, route, update) }, options);
     const first = await submitPrepared(a);
@@ -85,6 +101,7 @@ test('one approved two-agent template atomically closes A and schedules exactly 
     assert.equal(saved.document.daoChain.state, 'pending');
     assert.deepEqual(saved.document.daoChain.next, b);
     assert.deepEqual(saved.document.crmCompletionReceipt, receiptA);
+    await assert.rejects(submitPrepared(b), /Assignment, workflow or authority changed/);
     const readBack = await invoke(a, { ...finishA, kind: 'completion' });
     assert.deepEqual(await completeA(), readBack);
     await assert.rejects(completeA({ ...finishA, operationId: randomUUID() }), /original operation changed/);
@@ -105,6 +122,10 @@ test('one approved two-agent template atomically closes A and schedules exactly 
     activeTemplate = template;
     await expectHold('target-expired', { clock: () => b.intake.validUntil });
     await expectHold('target-source-unavailable', { readTarget: async () => { throw new Error('source down'); } });
+    await expectHold('predecessor-unverified', { readPredecessor: async () => ({ ...predecessor, referenceId: 'f'.repeat(64) }) });
+    const unsupported = structuredClone(b);
+    unsupported.intake.body.predecessor = predecessor;
+    await assert.rejects(submitPrepared(unsupported), /Invalid assignment payload/);
     const changeTarget = change => async binding => {
       const target = await readTarget(binding);
       change(target);
@@ -138,7 +159,7 @@ test('one approved two-agent template atomically closes A and schedules exactly 
     current.set(b.routeId, 'active');
     let revokeSource = false;
     await expectHold('target-source-changed', {
-      refreshAuthority: async () => { revokeSource = true; },
+      readPredecessor: async () => { revokeSource = true; return predecessor; },
       readTarget: changeTarget(target => { target.input.approval.revoked = revokeSource; }),
     });
     await sql`UPDATE workflow_devices SET revoked_at=now() WHERE id=${b.pin.connectionId}::uuid`;
@@ -156,6 +177,8 @@ test('one approved two-agent template atomically closes A and schedules exactly 
       assignmentId: b.intake.assignmentId, operationId: receiptA.operationId,
     });
     assert.deepEqual(await bJobs(), [{ run_id: released.runId, state: 'queued', attempts: 0 }]);
+    assert.deepEqual(await submitPrepared(b), { runId: released.runId, replayed: true });
+    assert.deepEqual((await readA()).document.daoChain.predecessor, predecessor);
     await assert.rejects(invoke(a, requestFor(b, 'claim', b.intake.assignmentId)), /recipient/);
     const claimB = await invoke(b, requestFor(b, 'claim', b.intake.assignmentId));
     const finishB = completion(issueCrmProof, b, claimB, { resultDigest: hash('approved B result') });

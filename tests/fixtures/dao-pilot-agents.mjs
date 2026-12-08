@@ -4,6 +4,12 @@ import { canonical, DECISION_ENDPOINT, decisionMessage } from '../../lib/device-
 import { prepareDaoAgentRoute } from '../../staging/dao-pilot/agent-assignment-rest.mjs';
 import { withDaoIntakeFixture } from './dao-pilot-intake.mjs';
 
+export async function reserveDaoSuccessor(sql, first, next) {
+  const marker = { assignmentId: first.intake.assignmentId, targetRouteId: next.routeId };
+  await sql`UPDATE workflow_definitions SET document=jsonb_set(document,'{daoPredecessor}',${marker}::jsonb)
+    WHERE id=${next.intake.body.assignment.workflowId}`;
+}
+
 export const hash = value => createHash('sha256').update(canonical(value)).digest('hex');
 export const recipient = route => {
   const { principal, connectionId, tenant, workspace } = route.pin;
@@ -59,7 +65,7 @@ export function completion(issuer, route, claimReceipt, changes = {}) {
   return message;
 }
 
-export function withDaoAgentFixture(run, configureTarget = () => {}) {
+export function withDaoAgentFixture(run, configureTarget = () => {}, fixtureOptions) {
   return withDaoIntakeFixture(async fixture => {
     const { source, sql, now, owner } = fixture;
     const second = structuredClone(source);
@@ -110,5 +116,5 @@ export function withDaoAgentFixture(run, configureTarget = () => {}) {
       return { routeId, state: current.get(routeId), policyVersion: head.revision, policyDigest: head.digest };
     };
     return run({ ...fixture, a, b, bind, second, secondReview, policyDigest, keys, decisionKey, current, readCurrent });
-  });
+  }, fixtureOptions);
 }

@@ -18,9 +18,12 @@ const same = (left, right) => left != null && right != null && canonical(left) =
 const conflict = message => Object.assign(new Error(message), { status: 409 });
 
 async function lockRun(sql, runId) {
-  const [run] = await sql`SELECT document->'crmCompletionReceipt' AS receipt,
-    document->'daoChain' AS handoff, document->>'status' AS status
-    FROM workflow_runs WHERE id=${runId}::uuid FOR UPDATE`;
+  const [run] = await sql`SELECT r.document->'crmCompletionReceipt' AS receipt,
+    r.document->'daoChain' AS handoff, r.document->>'status' AS status,
+    r.operation_id AS assignment_id, r.document->>'crmAssignmentDigest' AS assignment_digest,
+    j.connection_id,j.lease_id
+    FROM workflow_runs r LEFT JOIN workflow_device_jobs j ON j.run_id=r.id AND j.step_index=0 AND j.state='completed'
+    WHERE r.id=${runId}::uuid FOR UPDATE OF r`;
   return run;
 }
 
@@ -53,6 +56,12 @@ export async function completeDaoAgentChain({ enabled = false, template, first, 
         : !same(await readTemplate(approved.id, sql), approved) || clock() >= next.intake.validUntil) {
       throw conflict('Approved template or original operation changed.');
     }
+    if (!previous) {
+      const marker = { assignmentId: from.assignmentId, targetRouteId: next.routeId };
+      const [reserved] = await sql`SELECT id FROM workflow_definitions WHERE id=${to.workflowId}
+        AND document->'daoPredecessor'=${marker}::jsonb FOR SHARE`;
+      if (!reserved) throw conflict('Approved successor was not reserved before completion.');
+    }
 
     const confirmed = await applyDaoAgentUpdate({ enabled: true, route: first, update, decision }, {
       ...options, sql, refreshAuthority: owner => options.refreshAuthority(owner, sql),
@@ -78,7 +87,8 @@ export async function completeDaoAgentChain({ enabled = false, template, first, 
 export async function tickDaoAgentChain({ enabled = false, occurrence, runId } = {}, options = {}) {
   if (enabled !== true) return { state: 'disabled' };
   if (occurrence !== 'scheduled') return { state: 'ignored' };
-  const { transaction, readTemplate, readTarget, token, crmKey, refreshAuthority, clock = Date.now } = options;
+  const { transaction, readTemplate, readTarget, readPredecessor, predecessorReference,
+    token, crmKey, refreshAuthority, clock = Date.now } = options;
   return transaction(async sql => {
     const run = await lockRun(sql, runId);
     const handoff = run?.handoff;
@@ -94,7 +104,14 @@ export async function tickDaoAgentChain({ enabled = false, occurrence, runId } =
       if (handoff.state === 'dispatched') throw conflict('Committed receipt changed after dispatch.');
       return hold('initial-receipt-changed');
     }
+    const expected = {
+      assignmentDigest: run.assignment_digest, connectionId: run.connection_id, runId, leaseId: run.lease_id,
+      crmOperationId: receipt.crmOperationId, resultDigest: receipt.resultDigest,
+    };
     if (handoff.state === 'dispatched') {
+      if (!same(handoff.predecessor, predecessorReference(expected))) {
+        throw conflict('Committed predecessor reference changed.');
+      }
       return { state: 'dispatched', runId: handoff.targetRunId, assignmentId: next.intake.assignmentId, operationId: receipt.operationId };
     }
 
@@ -133,7 +150,7 @@ export async function tickDaoAgentChain({ enabled = false, occurrence, runId } =
       action: 'workflow:claim', operationId: assignment.assignmentId, parameters,
     }, { ...options, sql });
 
-    let released;
+    let released, predecessor;
     try {
       const target = await readReviewedTarget();
       await checkRoles(target.decision);
@@ -145,8 +162,21 @@ export async function tickDaoAgentChain({ enabled = false, occurrence, runId } =
       if (!device) return hold('target-device-or-policy-changed');
       released = await intakeCrmAssignment(sql, assignment.assignmentId, {
         authorization: 'Bearer ' + token, 'x-bittrees-crm-proof': target.crmProof,
-      }, next.intake.body, { token, crmKey, now: clock(), refreshAuthority: async owner => {
+      }, next.intake.body, { token, crmKey, now: clock(), predecessorRunId: runId, refreshAuthority: async owner => {
         await refreshAuthority(owner, sql);
+        await checkRoles(target.decision);
+        try {
+          const current = await readPredecessor({
+            kind: 'receipt', assignmentId: run.assignment_id, runId, leaseId: run.lease_id, crmOperationId: receipt.crmOperationId,
+          }, expected);
+          if (same(current, predecessorReference(expected))) predecessor = current;
+        } catch {
+          // Source failure or inexact proof cannot authorize successor intake.
+        }
+        if (!predecessor) {
+          targetFailure = 'predecessor-unverified';
+          throw conflict('Original CRM predecessor could not be verified.');
+        }
         if (!same(await readTemplate(template.id, sql), template)) throw conflict('Approved template changed.');
         await readReviewedTarget();
         await checkRoles(target.decision);
@@ -156,7 +186,7 @@ export async function tickDaoAgentChain({ enabled = false, occurrence, runId } =
       throw error;
     }
     if (released.replayed) return hold('target-previously-queued');
-    await saveHandoff(sql, runId, { state: 'dispatched', template, receipt, next, targetRunId: released.runId });
+    await saveHandoff(sql, runId, { state: 'dispatched', template, receipt, next, predecessor, targetRunId: released.runId });
     return { state: 'dispatched', runId: released.runId, assignmentId: assignment.assignmentId, operationId: receipt.operationId };
   });
 }
