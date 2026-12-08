@@ -33,7 +33,10 @@ export async function withDaoIntakeFixture(run) {
     };
     await sql`INSERT INTO roles_authority_policies VALUES ('fixture-policy', ${policy}::jsonb)`;
     await sql`INSERT INTO roles_authority_head VALUES (true, 1, 'fixture-policy')`;
-    const workflow = { name: 'DAO pilot test', adapter: 'local-ai', steps: [{ title: 'Review' }] };
+    const workflow = {
+      name: 'DAO pilot test', adapter: 'local-ai',
+      steps: [{ title: 'Review', description: 'Read the exact synthetic CRM task.' }],
+    };
     await sql`INSERT INTO workflow_definitions (id, document) VALUES (${scope.workflowId}, ${workflow}::jsonb)`;
     await grantDevice(sql, owner, {
       id: scope.connectionId, workflowId: scope.workflowId, principal: scope.principal,
@@ -44,25 +47,30 @@ export async function withDaoIntakeFixture(run) {
     const keys = generateKeyPairSync('ed25519');
     const token = randomBytes(32).toString('hex');
     const crmKey = keys.publicKey.export({ format: 'pem', type: 'spki' });
-    const submit = input => {
-      const prepared = prepareDaoPilotAssignment(input, new Date().toISOString());
-      if (prepared.disposition !== 'ready') return prepared;
-      const { assignmentId, connectionId, validUntil, body } = prepared.intake;
+    const issueCrmProof = (fields, validUntil) => {
       const issuedAt = Date.now();
       const proof = {
-        version: 1, kind: 'assignment', issuer: 'https://crm.bittrees.org',
-        audience: 'https://workflow.bittrees.org', connectionId,
-        assignmentDigest: createHash('sha256').update(canonical(body.assignment)).digest('hex'),
-        issuedAt, expiresAt: Math.min(issuedAt + 5000, validUntil),
+        version: 1, issuer: 'https://crm.bittrees.org', audience: 'https://workflow.bittrees.org',
+        ...fields, issuedAt, expiresAt: Math.min(issuedAt + 5000, validUntil),
       };
       const signature = sign(null, Buffer.from(crmAssignmentProofMessage(proof)), keys.privateKey).toString('base64');
+      return Buffer.from(JSON.stringify({ proof, signature })).toString('base64url');
+    };
+    const submitPrepared = prepared => {
+      if (prepared.disposition !== 'ready') return prepared;
+      const { assignmentId, connectionId, validUntil, body } = prepared.intake;
+      const crmProof = issueCrmProof({
+        kind: 'assignment', connectionId,
+        assignmentDigest: createHash('sha256').update(canonical(body.assignment)).digest('hex'),
+      }, validUntil);
       const headers = {
         authorization: 'Bearer ' + token,
-        'x-bittrees-crm-proof': Buffer.from(JSON.stringify({ proof, signature })).toString('base64url'),
+        'x-bittrees-crm-proof': crmProof,
       };
       return intakeCrmAssignment(sql, assignmentId, headers, body, { token, crmKey, refreshAuthority: async () => {} });
     };
-    return await run({ source, submit, sql, now });
+    const submit = input => submitPrepared(prepareDaoPilotAssignment(input, new Date().toISOString()));
+    return await run({ source, submit, submitPrepared, sql, now, owner, token, crmKey, issueCrmProof });
   } finally {
     await db.close();
   }

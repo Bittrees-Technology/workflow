@@ -45,6 +45,8 @@ test('central device queue completes ordered steps exactly once, retains evidenc
  const evidence={model:'fixture',modelDigest:'fixture-digest',inputHash:first.job.inputHash,output:'ready'};
  const done={...args(),jobId:first.job.id,leaseId:first.job.leaseId,evidence};
  assert.equal((await call('complete',done)).followUpQueued,true);
+ const successors=await sql`SELECT connection_id FROM workflow_device_jobs WHERE run_id=${run.id}::uuid AND step_index=1`;
+ assert.deepEqual(successors,[{connection_id:id}],'Generic completion queues one follow-up on the completing connection');
  assert.equal((await call('complete',{...done,operationId:randomUUID()})).replayed,true);
  await assert.rejects(call('complete',{...done,operationId:randomUUID(),evidence:{...evidence,output:'changed'}}));
  const secondArgs=args(),second=await call('claim',secondArgs);assert.equal(second.job.stepIndex,1);

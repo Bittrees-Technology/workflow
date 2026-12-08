@@ -56,6 +56,9 @@ Use that assignment ID for the scheduler tick, held retry and completion
 projection. Keep the CRM result and Workflows completion operation IDs
 separate as shown in the readout fixture.
 
+The [scoped agent assignment fixture](agent-assignment-rest.md) checks two
+independently reviewed agents and recovers exact completion receipts.
+
 The [scheduler health fixture](scheduler-health.md) independently checks the
 scheduled heartbeat. Manual success, an empty queue, and a deliberate pause
 remain separate signals.
