@@ -1,0 +1,232 @@
+import assert from 'node:assert/strict';
+import { createHash, generateKeyPairSync, randomUUID, sign } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+import { createPrivateNoteApproval } from '../lib/private-note-approval.mjs';
+import { createHandler } from '../api/index.mjs';
+import { crmAssignmentProofMessage } from '../lib/crm-assignment-lifecycle.mjs';
+import { canonical, DECISION_ENDPOINT, decisionMessage } from '../lib/device-roles-proof.mjs';
+import { withDaoIntakeFixture } from './fixtures/private-note-intake.mjs';
+
+const hash = value => createHash('sha256').update(canonical(value)).digest('hex');
+
+test('explicit Workflows run approval queues one note job under current independent consent', { timeout: 125_000 }, async t => {
+  let keys = generateKeyPairSync('ed25519');
+  const origin = 'https://workflows-fixture.invalid';
+  const noNetwork = () => assert.fail('Unexpected outbound request');
+  t.mock.method(globalThis, 'fetch', noNetwork);
+  await withDaoIntakeFixture(async ({ sql, owner, source, token, crmKey, issueCrmProof }) => {
+    const env = {
+      APP_ORIGIN: origin, DATABASE_URL: 'synthetic-only', WORKFLOW_DEVICE_WORKER_ENABLED: '1',
+      WORKFLOW_CRM_ASSIGNMENT_CLAIM_ENABLED: '1', WORKFLOW_CRM_ASSIGNMENT_LIFECYCLE_ENABLED: '1',
+      WORKFLOW_CRM_NOTE_REVIEW_ENABLED: '0', WORKFLOW_CRM_NOTE_READBACK_ENABLED: '0', WORKFLOW_PRIVATE_NOTE_APPROVAL_ENABLED: '0', WORKFLOW_MCP_DEVICE_TOKEN: token,
+      WORKFLOW_CRM_ASSIGNMENT_PUBLIC_KEY: crmKey, ROLES_MCP_DECISION_PUBLIC_KEY: keys.publicKey.export({ type: 'spki', format: 'pem' }),
+    };
+    const previous = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]));
+    Object.assign(process.env, env);
+    t.after(() => {
+      for (const [key, value] of Object.entries(previous)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    });
+    const { workflowId, connectionId, tenant, workspaceId: workspace, principal, projectId } = source.scope;
+    const runId = randomUUID();
+    const assignmentId = randomUUID();
+    const taskId = randomUUID();
+    const credentialId = 'c'.repeat(64);
+    const runtimeBindingDigest = 'd'.repeat(64);
+    const leaseId = randomUUID();
+    const assignment = { assignmentId, taskId, taskRevision: 2, projectId, workflowId, workflowRevision: 1, principal };
+    const runDocument = {
+      name: 'Fictional note review', kind: 'automated', status: 'paused', definitionRevision: 1,
+      crmNoteReview: true, steps: [{ mode: 'automated', status: 'pending', title: 'Review', description: 'Read one fixture task' }],
+    };
+    await sql`UPDATE workflow_definitions SET document=document||'{"site":"crm","control":"hub","kind":"automated"}'::jsonb WHERE id=${workflowId}`;
+    await sql`INSERT INTO workflow_runs(id,workflow_id,actor,operation_id,document)
+      VALUES (${runId},${workflowId},${owner},${assignmentId},${runDocument}::jsonb)`;
+    await sql.query(readFileSync(new URL('../migrations/004-crm-note-review.sql', import.meta.url), 'utf8'), []);
+    await sql.query(readFileSync(new URL('../migrations/005-crm-note-readback.sql', import.meta.url), 'utf8'), []);
+    const addReview = () => sql`INSERT INTO workflow_crm_note_reviews
+      (run_id,run_revision,workflow_id,workflow_revision,task_id,task_revision,project_id,connection_id,
+       principal,tenant,workspace,credential_id,runtime_digest,runtime_lease_id,expires_at)
+      VALUES (${runId},1,${workflowId},1,${taskId},2,${projectId},${connectionId},
+       ${principal},${tenant},${workspace},${credentialId},${runtimeBindingDigest},${leaseId},now()+interval '10 minutes')`;
+    const [policyRecord] = await sql`SELECT document FROM roles_authority_policies WHERE digest='fixture-policy'`;
+    const policy = policyRecord.document;
+    policy.roles[0].actions.push('workflow.history.read');
+    await sql`UPDATE roles_authority_policies SET document=${policy}::jsonb WHERE digest='fixture-policy'`;
+    const session = randomUUID();
+    const sessionHash = createHash('sha256').update(session).digest('hex');
+    await sql`INSERT INTO workflow_sessions(hash,identity,expires_at,authenticated_at) VALUES
+      (${sessionHash},${owner},now()+interval '10 minutes',now())`;
+    const decide = (action, operationId, parameters, change = {}) => {
+      const now = Date.now();
+      const request = {
+        version: 1, source: 'mcp.bittrees.org', audience: DECISION_ENDPOINT, requestId: randomUUID(),
+        operationId, principal, credentialId, leaseId, runtimeBindingDigest, delegationId: null,
+        tenant, workspace, project: 'workflow', resource: 'workflow:' + workflowId, action,
+        stage: 'execute', parametersDigest: hash(parameters), issuedAt: now,
+      };
+      const decision = {
+        version: 1, issuer: 'https://roles.bittrees.org', audience: 'https://mcp.bittrees.org', request,
+        allowed: true, requiresSourceAuthorization: true, checkedAt: now, expiresAt: now + 5000,
+        policyVersion: 1, policyDigest: 'fixture-policy', leaseId, ...change,
+      };
+      return { decision, signature: sign(null, Buffer.from(decisionMessage(decision)), keys.privateKey).toString('base64') };
+    };
+    const claimParams = operationId => ({
+      tool: 'workflow_claim', arguments: { connectionId, workflowId, assignmentDigest: hash(assignment), operationId },
+    });
+    const noJob = async () => assert.deepEqual(await sql`SELECT id FROM workflow_device_jobs`, []);
+    let mode;
+    let reads = 0;
+    let crmProofSigner = issueCrmProof;
+    let crmConsentRead = async () => true;
+    const readCrmNoteApproval = async binding => {
+      reads++;
+      assert.deepEqual(binding.assignment, assignment);
+      assert.equal(binding.originalRunId, runId);
+      assert.equal(binding.destination, 'crm-task-note-only');
+      if (mode === 'unknown') throw Error('Fixture source read timed out');
+      if (mode === 'revoked-crm' || !await crmConsentRead()) return null;
+      const decision = decide('workflow:claim', assignmentId, claimParams(assignmentId),
+        mode === 'revoked-agent' ? { allowed: false } : {});
+      const crmProof = crmProofSigner({
+        kind: 'workflow-note-consent', originalRunId: runId, tenant, workspace, connectionId,
+        assignmentDigest: hash(mode === 'changed-task' ? { ...assignment, taskRevision: 3 } : assignment),
+        destination: mode === 'other-destination' ? 'crm-task-status' : 'crm-task-note-only',
+      }, Date.now() + (mode === 'expired' ? -10 : 8000));
+      if (mode === 'race-device') await sql`UPDATE workflow_devices SET revoked_at=now() WHERE id=${connectionId}`;
+      return { crmProof, decision };
+    };
+    const privatePin = { review: { owner, originalRunId: runId, originalRunRevision: 1,
+      connectionId, tenant, workspace, credentialId, runtimeBindingDigest, leaseId,
+      policyDigest:'fixture-policy', assignment, destination:'crm-task-note-only' },
+      expiresAt: Date.now() + 120000 };
+    let privateMode = 'live', rolePort = 0, crmPort = 0, composedApproval, shortDeadline;
+    const privatePorts = {
+      current: () => privateMode === 'unbound' ? null : privateMode === 'wrong-task'
+        ? {...privatePin, review:{...privatePin.review, assignment:{...assignment, taskRevision:3}}}
+        : privateMode === 'expired-pin' ? {...privatePin, expiresAt: Date.now()-1}
+        : privateMode === 'extended-proof' ? {...privatePin, expiresAt: shortDeadline} : privatePin,
+      async decideClaim(request) {
+        rolePort++;
+        assert.deepEqual(request,{review:privatePin.review,operationId:assignmentId,
+          action:'workflow:claim',parameters:claimParams(assignmentId)});
+        return decide('workflow:claim', assignmentId,
+          privateMode === 'wrong-purpose' ? {...request.parameters,tool:'workflow_crm_task'} : request.parameters);
+      },
+      async readPausedConsent(body, decision) {
+        crmPort++;
+        assert.deepEqual(body,{version:1,connectionId,assignment,originalRunId:runId,
+          originalRunRevision:1,destination:'crm-task-note-only'});
+        assert.equal(decision.decision.request.operationId,assignmentId);
+        if(privateMode === 'revoked-in-flight') privateMode = 'unbound';
+        if(privateMode === 'disabled-in-flight') process.env.WORKFLOW_PRIVATE_NOTE_APPROVAL_ENABLED = '0';
+        const raw = crmProofSigner({kind:'workflow-note-consent',originalRunId:runId,tenant,workspace,connectionId,
+          assignmentDigest:hash(assignment),destination:'crm-task-note-only'},Date.now()+5000);
+        const result=JSON.parse(Buffer.from(raw,'base64url'));
+        if(privateMode === 'tampered-proof') result.proof.tenant = 'other';
+        return result;
+      },
+    };
+    assert.equal(createPrivateNoteApproval(privatePorts),null);
+    // Even an accidentally enabled environment flag cannot mount the private
+    // readback on the production factory without explicit host assembly.
+    process.env.WORKFLOW_CRM_NOTE_READBACK_ENABLED = '1';
+    let disabledStatus;
+    await createHandler({connect:noNetwork,connectAuthority:noNetwork,fetcher:noNetwork})({
+      url:'/api/task-runs/'+runId+'/note-review/paused',method:'POST',headers:{},
+    },{setHeader(){},status(value){disabledStatus=value;return this;},json(){}});
+    assert.equal(disabledStatus,404);
+    delete process.env.WORKFLOW_CRM_NOTE_READBACK_ENABLED;
+
+    const simulateApproval = () => createHandler({
+      connect: () => sql, connectAuthority: () => sql, fetcher: noNetwork,
+      readAdministration: noNetwork, readCrmNoteApproval: composedApproval ?? readCrmNoteApproval, reportFailure: reason => t.diagnostic(JSON.stringify(reason)),
+    });
+    let handler = simulateApproval();
+    const call = async (path, body, { method = 'POST', headers = null } = {}) => {
+      let status, data;
+      await handler({ url: '/api/' + path, method, headers: headers || { origin, cookie: '__Host-workflow=' + session }, body }, {
+        setHeader() {}, status(value) { status = value; return this; }, json(value) { data = value; },
+      });
+      return { status, data };
+    };
+    const review = { action: 'approve-crm-note', confirmed: true, workflowId, runId, revision: 1 };
+    const approve = (change = {}) => call('runs/update', { ...review, ...change });
+    assert.equal((await approve()).status, 503);
+    process.env.WORKFLOW_CRM_NOTE_REVIEW_ENABLED = '1';
+    assert.equal((await approve()).status, 409);
+    await addReview();
+    const competingRun = randomUUID();
+    await sql`INSERT INTO workflow_runs(id,workflow_id,actor,operation_id,document)
+      VALUES (${competingRun},${workflowId},${owner},${randomUUID()},${runDocument}::jsonb)`;
+    await assert.rejects(sql`INSERT INTO workflow_crm_note_reviews
+      (run_id,run_revision,workflow_id,workflow_revision,task_id,task_revision,project_id,connection_id,
+       principal,tenant,workspace,credential_id,runtime_digest,runtime_lease_id,expires_at)
+      SELECT ${competingRun}::uuid,run_revision,workflow_id,workflow_revision,task_id,task_revision,project_id,connection_id,
+       principal,tenant,workspace,credential_id,runtime_digest,runtime_lease_id,expires_at
+      FROM workflow_crm_note_reviews WHERE run_id=${runId}`, { code: '23505' });
+    assert.equal((await approve({ runId: competingRun })).status, 409);
+    await sql`DELETE FROM workflow_runs WHERE id=${competingRun}`;
+    const projected = await call('runs', null, { method: 'GET' });
+    assert.equal(projected.data.runs[0].noteReview.task_id, taskId);
+    for (const body of [{ revision: 2 }, { runId: randomUUID() }, { confirmed: false }, { taskId }, { connectionId }]) {
+      assert.ok([400, 409].includes((await approve(body)).status), JSON.stringify(body));
+    }
+    assert.equal(reads, 0);
+    for (mode of ['expired', 'changed-task', 'other-destination', 'revoked-agent', 'revoked-crm', 'unknown', 'race-device']) {
+      const held = await approve();
+      assert.equal(held.status, { expired: 403, 'changed-task': 409, 'other-destination': 403,
+        'revoked-agent': 403, 'revoked-crm': 403, unknown: 503, 'race-device': 409 }[mode], JSON.stringify({ mode, held }));
+      await noJob();
+    }
+    await sql`UPDATE workflow_devices SET revoked_at=NULL WHERE id=${connectionId}`;
+    await sql`UPDATE workflow_crm_note_reviews SET revoked_at=now() WHERE run_id=${runId}`;
+    assert.equal((await approve()).status, 409);
+    await sql`UPDATE workflow_crm_note_reviews SET revoked_at=NULL WHERE run_id=${runId}`;
+    // A CRM assignment proof by itself may not bypass this reserved review run.
+    const headers = { authorization: 'Bearer ' + token, 'x-bittrees-crm-proof': issueCrmProof({
+      kind: 'assignment', connectionId, assignmentDigest: hash(assignment),
+    }, Date.now() + 5000) };
+    const intakePath = 'task-assignments/' + assignmentId + '/intake';
+    assert.equal((await call(intakePath, { assignment }, { headers })).status, 409);
+    await noJob();
+    process.env.WORKFLOW_PRIVATE_NOTE_APPROVAL_ENABLED = '1';
+    assert.equal(createPrivateNoteApproval({...privatePorts,readPausedConsent:undefined}),null);
+    composedApproval = createPrivateNoteApproval(privatePorts);
+    assert.equal(typeof composedApproval,'function');
+    handler = simulateApproval();
+    for (privateMode of ['unbound','wrong-task','expired-pin','wrong-purpose','revoked-in-flight','disabled-in-flight','extended-proof','tampered-proof']) {
+      const expected = privateMode;
+      shortDeadline = Date.now()+3000;
+      assert.equal((await approve()).status,403,expected);
+      await noJob();
+      process.env.WORKFLOW_PRIVATE_NOTE_APPROVAL_ENABLED = '1';
+    }
+    assert.equal(rolePort,5);
+    assert.equal(crmPort,4);
+    privateMode = 'live';
+    {
+      mode = undefined;
+      const approved = await approve();
+      assert.deepEqual(approved, { status: 200, data: { id: runId, queued: true, replayed: false } });
+      // Drop the reply and create a fresh handler. Recovery uses the same durable job.
+      handler = simulateApproval();
+      const replay = await Promise.all([approve(), approve()]);
+      assert.deepEqual(replay, Array(2).fill({ status: 200, data: { id: runId, queued: true, replayed: true } }));
+      assert.deepEqual(await sql`SELECT run_id,connection_id,state FROM workflow_device_jobs`, [
+        { run_id: runId, connection_id: connectionId, state: 'queued' },
+      ]);
+      assert.deepEqual(await sql`SELECT action FROM workflow_events WHERE run_id=${runId}`, [{ action: 'run.crm-note-approved' }]);
+      assert.equal((await call('runs/update', { ...review, revision: 2, action: 'complete' })).status, 409);
+      const badCompletion = await call('task-runs/' + runId + '/completions/' + randomUUID(), {},
+        { method: 'PUT', headers: { authorization: 'Bearer ' + token } });
+      assert.equal(badCompletion.status, 403);
+      assert.equal((await sql`SELECT document FROM workflow_runs WHERE id=${runId}`)[0].document.status, 'running');
+      assert.deepEqual(await sql`SELECT id FROM workflow_runs WHERE id<> ${runId}`, []);
+    }
+  }, { validForMs: 150_000 });
+});
