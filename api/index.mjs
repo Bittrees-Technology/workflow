@@ -1,3 +1,5 @@
+import {authorizeCrmNoteReadback,crmNoteReadbackEnabled,readCrmNoteReview} from '../lib/crm-note-readback.mjs';
+import {approveCrmNote,crmNoteReviewEnabled,visibleCrmNoteReviews} from '../lib/crm-note-review.mjs';
 import {issueCrmResultLease,crmResultLeaseEnabled} from '../lib/crm-result-lease-proof.mjs';
 import {intakeCrmAssignment,completeCrmAssignment,crmAssignmentLifecycleEnabled} from '../lib/crm-assignment-lifecycle.mjs';
 import {claimCrmAssignment,crmAssignmentClaimEnabled} from '../lib/crm-assignment-claim.mjs';
@@ -27,7 +29,7 @@ const hash=v=>createHash('sha256').update(v).digest('hex'),origin=()=>process.en
 const cookie=(req,name)=>String(req.headers.cookie||'').split(';').map(x=>x.trim()).find(x=>x.startsWith(name+'='))?.slice(name.length+1)||'';
 const setCookie=(res,name,value,age)=>res.setHeader('Set-Cookie',`${name}=${value}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${age}`);
 const uuid=v=>typeof v==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(v);
-export function createHandler({connect=()=>boundedSql(neon(process.env.DATABASE_URL)),connectAuthority=()=>process.env.ROLES_DATABASE_URL?boundedSql(neon(process.env.ROLES_DATABASE_URL)):null,fetcher=fetch,sources=readSources,readAdministration=readProjectAdministration,readPersonalAuthority=readScopedAuthority,reportFailure=summary=>console.error(JSON.stringify(summary))}={}){return async function handler(req,res){
+export function createHandler({connect=()=>boundedSql(neon(process.env.DATABASE_URL)),connectAuthority=()=>process.env.ROLES_DATABASE_URL?boundedSql(neon(process.env.ROLES_DATABASE_URL)):null,fetcher=fetch,sources=readSources,readAdministration=readProjectAdministration,readPersonalAuthority=readScopedAuthority,readCrmNoteApproval=null,allowPrivateNoteReadback=false,reportFailure=summary=>console.error(JSON.stringify(summary))}={}){return async function handler(req,res){
  res.setHeader('Cache-Control','no-store');res.setHeader('X-Robots-Tag','noindex');
  const send=(status,body)=>res.status(status).json(body);
  let diagnosticRoute='unknown';
@@ -68,6 +70,15 @@ export function createHandler({connect=()=>boundedSql(neon(process.env.DATABASE_
  if(Buffer.byteLength(typeof req.body==='string'?req.body:JSON.stringify(req.body||{}))>24000)return send(413,{error:'Request too large.'});
  const payload=typeof req.body==='string'?JSON.parse(req.body):req.body;
  return send(200,await receiveBriefing(connect(),payload));
+ }
+ const noteReadback=/^task-runs\/([0-9a-f-]{36})\/note-review\/(paused|committed)$/.exec(route);
+ if(noteReadback){
+ if(allowPrivateNoteReadback!==true||!crmNoteReadbackEnabled())throw fail('Not found.',404);
+ if(req.method!=='POST')return send(405,{error:'Method not allowed.'});
+ if(new URL(req.url,origin()).search)throw fail('Exact note readback route required.',400);
+ const verified=authorizeCrmNoteReadback(noteReadback[2],noteReadback[1],req.headers,req.body,{
+ token:process.env.WORKFLOW_MCP_DEVICE_TOKEN,decisionKey:process.env.ROLES_MCP_DECISION_PUBLIC_KEY});
+ return send(200,await readCrmNoteReview(connect(),noteReadback[2],verified));
  }
  const resultLease=/^task-runs\/([0-9a-f-]{36})\/crm-result-lease$/.exec(route);
  if(resultLease){
@@ -186,7 +197,15 @@ export function createHandler({connect=()=>boundedSql(neon(process.env.DATABASE_
  const rows=await sql`SELECT id,workflow_id,document-'crmAssignmentId'-'crmAssignmentDigest'-'crmCompletionReceipt' AS document,revision,created_at FROM workflow_runs WHERE workflow_id=ANY(${readable}::text[]) ORDER BY created_at DESC LIMIT 100`;
  const ids=rows.map(r=>r.id);
  const jobs=deviceWorkerEnabled()&&ids.length?await sql`SELECT id,run_id,step_index,state,attempts,lease_until,evidence,evidence_hash,completed_at FROM workflow_device_jobs WHERE run_id=ANY(${ids}::uuid[]) ORDER BY step_index`:[];
- return rows.map(r=>({...r.document,id:r.id,workflowId:r.workflow_id,revision:r.revision,createdAt:r.created_at,deviceReceipts:jobs.filter(j=>j.run_id===r.id)}));
+ const noteReviews=crmNoteReviewEnabled(readCrmNoteApproval)&&ids.length
+ ?await visibleCrmNoteReviews(sql,actor,rows.filter(r=>items.some(w=>w.id===r.workflow_id&&canExecute(p,context,w))).map(r=>r.id))
+ :[];
+ return rows.map(r=>{
+ const {crmNoteReview,...document}=r.document;
+ const noteReview=noteReviews.find(n=>n.run_id===r.id);
+ return {...document,id:r.id,workflowId:r.workflow_id,revision:r.revision,createdAt:r.created_at,
+ deviceReceipts:jobs.filter(j=>j.run_id===r.id),...(noteReview?{noteReview}: {})};
+ });
  }
  if(route==='workspace'&&req.method==='GET')return send(200,{me,...catalogue,runs:await readRuns()});
  if(route==='me'&&req.method==='GET')return send(200,me);
@@ -225,6 +244,15 @@ export function createHandler({connect=()=>boundedSql(neon(process.env.DATABASE_
  if(!saved.length)return send(200,{id:runId,status:'running',notice:'Receipt not committed because authority or workflow state changed. Review this run.'});
  }return send(200,{id:runId});}
  if(route==='runs/update'){
+ if(b.action==='approve-crm-note'){
+ if(!crmNoteReviewEnabled(readCrmNoteApproval))throw fail('CRM note approvals are not enabled.',503);
+ if(!canExecute(p,context,w))throw fail('Roles has not granted workflow execution.',403);
+ return send(200,await approveCrmNote(sql,actor,w.id,b,{
+ readApproval:readCrmNoteApproval,token:process.env.WORKFLOW_MCP_DEVICE_TOKEN,
+ crmKey:process.env.WORKFLOW_CRM_ASSIGNMENT_PUBLIC_KEY,decisionKey:process.env.ROLES_MCP_DECISION_PUBLIC_KEY,
+ refreshAuthority:owner=>accessSnapshot(sql,owner,{authoritySql,readProjectAdministration:readAdministration}),
+ }));
+ }
  if(!uuid(b.runId)||!Number.isInteger(b.revision))throw fail('Choose a run and its current revision.');const [row]=await sql`SELECT document,revision FROM workflow_runs WHERE id=${b.runId}::uuid AND workflow_id=${w.id}`;if(!row)throw fail('Run not found.',404);if(row.revision!==b.revision)throw fail('Run changed; refresh before retrying.',409);
  let run=row.document;
  if(run.crmAssignmentDigest!==undefined&&b.action!=='cancel')throw fail('CRM assignments require a verified result receipt.',409);
