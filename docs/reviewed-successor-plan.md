@@ -40,3 +40,23 @@ claiming live behavior, verify transactional rollback/retry and no duplicates
 across a real restart, verify separate downstream source receipts and demonstrate
 both an approved task and a child workflow under the actual scheduler and
 current grants. Existing one-note production pilot remains no-successor.
+
+## Isolated transaction regression
+Run `node --test tests/reviewed-successor-mount.test.mjs` after installing the
+normal development dependencies. The test reuses the Workflow SQL contract,
+native claim handler and signed CRM completion handler in an on-disk PGlite
+fixture. Its test-only transaction wraps the verified completion, graph/target
+checks and two reservation inserts. A forced constraint failure on the second
+insert backs out both reservations and the first completion. A denied or
+expired target authority holds the whole batch. A valid retry stores exactly
+one task intent and one child Workflow intent; two concurrent callers and a
+retry after closing/reopening the same temporary store produce the same keys and
+rows. PGlite serializes these fixture calls; this is not multi-instance or
+power-loss validation.
+
+The fixture uses local synthetic signing keys, not live Roles/CRM evidence.
+Its fixture-only table is not a migration or outbox deployment. It does not
+dispatch either child, start a worker, or call a service. Production still lacks
+a private typed successor entry point, bounded credentials, durable delivery
+and source-confirmed completion for child Workflow and task targets. Do not
+substitute the human-session `runs/start` route to claim that proof.

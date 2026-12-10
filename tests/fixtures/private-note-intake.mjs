@@ -3,8 +3,13 @@ import { readFileSync } from 'node:fs';
 import { PGlite } from '@electric-sql/pglite';
 import { crmAssignmentProofMessage } from '../../lib/crm-assignment-lifecycle.mjs';
 import { grantDevice } from '../../lib/device-worker.mjs';
-export async function withDaoIntakeFixture(run, { validForMs, crmKeys } = {}) {
-  const db = new PGlite();
+export function fixtureSqlAdapter(connection) {
+  const sql = (parts, ...args) => sql.query(parts.reduce((q, part, index) => q + (index ? '$' + index : '') + part, ''), args);
+  sql.query = async (statement, args) => (await connection.query(statement, args)).rows;
+  return sql;
+}
+export async function withDaoIntakeFixture(run, { validForMs, crmKeys, workflowId = 'fixture-note-review', directory } = {}) {
+  const db = new PGlite(directory);
   try {
     await db.exec(`
       CREATE TABLE roles_identity_links(identity text PRIMARY KEY,profile_id uuid NOT NULL);
@@ -14,14 +19,9 @@ export async function withDaoIntakeFixture(run, { validForMs, crmKeys } = {}) {
     for (const path of ['schema.sql', 'sql/partnership-contract.sql']) {
       await db.exec(readFileSync(new URL('../../' + path, import.meta.url), 'utf8'));
     }
-    const adapter = connection => {
-      const sql = (parts, ...args) => sql.query(parts.reduce((q, part, index) => q + (index ? '$' + index : '') + part, ''), args);
-      sql.query = async (statement, args) => (await connection.query(statement, args)).rows;
-      return sql;
-    };
-    const sql = adapter(db);
+    const sql = fixtureSqlAdapter(db);
     const expiresAt = new Date(Date.now()+(validForMs??60000)).toISOString();
-    const scope = {workflowId:'fixture-note-review', connectionId:randomUUID(),
+    const scope = {workflowId, connectionId:randomUUID(),
       principal:'agent:'+randomUUID(), tenant:'fixture', workspaceId:randomUUID(),
       projectId:randomUUID(), expiresAt};
     const source = {scope};
@@ -58,7 +58,8 @@ export async function withDaoIntakeFixture(run, { validForMs, crmKeys } = {}) {
       const signature = sign(null, Buffer.from(crmAssignmentProofMessage(proof)), keys.privateKey).toString('base64');
       return Buffer.from(JSON.stringify({ proof, signature })).toString('base64url');
     };
-    return await run({ source, sql, owner, token, crmKey, issueCrmProof });
+    const transaction = run => db.transaction(connection => run(fixtureSqlAdapter(connection)));
+    return await run({ source, sql, owner, token, crmKey, issueCrmProof, transaction });
   } finally {
     await db.close();
   }
