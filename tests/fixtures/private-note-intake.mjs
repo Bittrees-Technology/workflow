@@ -8,7 +8,7 @@ export function fixtureSqlAdapter(connection) {
   sql.query = async (statement, args) => (await connection.query(statement, args)).rows;
   return sql;
 }
-export async function withDaoIntakeFixture(run, { validForMs, crmKeys, workflowId = 'fixture-note-review', directory } = {}) {
+export async function withDaoIntakeFixture(run, { validForMs, crmKeys, workflowId = 'fixture-note-review', directory, policyDigest = 'fixture-policy' } = {}) {
   const db = new PGlite(directory);
   try {
     await db.exec(`
@@ -33,8 +33,8 @@ export async function withDaoIntakeFixture(run, { validForMs, crmKeys, workflowI
       grants: [{ role: 'fixture-executor', principal: owner, resources: [scope.workflowId], expiresAt: scope.expiresAt }],
       suspensions: [],
     };
-    await sql`INSERT INTO roles_authority_policies VALUES ('fixture-policy', ${policy}::jsonb)`;
-    await sql`INSERT INTO roles_authority_head VALUES (true, 1, 'fixture-policy')`;
+    await sql`INSERT INTO roles_authority_policies VALUES (${policyDigest}, ${policy}::jsonb)`;
+    await sql`INSERT INTO roles_authority_head VALUES (true, 1, ${policyDigest})`;
     const workflow = {
       name: 'DAO pilot test', adapter: 'local-ai',
       steps: [{ title: 'Review', description: 'Read the exact synthetic CRM task.' }],
