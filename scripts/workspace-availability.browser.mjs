@@ -88,6 +88,38 @@ try{
  await cold.goto(origin);
  await expect(cold.getByRole('heading',{name:outageTitle})).toBeVisible();
  await expect(cold.getByRole('heading',{name:emptyTitle})).toHaveCount(0);
+ // Gateways may return HTML, and rate limiters may return no body at all.
+ for(const [label,failure] of [
+  ['HTML 503',{status:503,contentType:'text/html',body:'<h1>Gateway offline (fixture)</h1>'}],
+  ['empty 429',{status:429,body:''}],
+ ]){
+  const edge=await browser.newPage();
+  await edge.clock.install();
+  let edgeReads=0;
+  await edge.route('**/api/**',async route=>{
+   const path=new URL(route.request().url()).pathname;
+   assert.equal(route.request().method(),'GET');
+   if(path.startsWith('/api/sso/')){await route.fulfill({status:401,json:{error:'No fixture SSO'}});return;}
+   assert.equal(path,'/api/workspace');
+   edgeReads++;
+   if(edgeReads===2){await route.fulfill(failure);return;}
+   await route.fulfill({status:200,json:result(edgeReads===1?[workflow]:[])});
+  });
+  await edge.goto(origin);
+  await expect(edge.getByRole('button',{name:/Synthetic workflow/})).toBeVisible();
+  await edge.getByRole('button',{name:'Refresh workflows'}).click();
+  await expect(edge.getByRole('heading',{name:outageTitle})).toBeVisible();
+  await expect(edge.getByText('Unable to complete request.',{exact:true})).toBeVisible();
+  await expect(edge.getByText(/Unexpected token|Unexpected end|Gateway offline/)).toHaveCount(0);
+  await expect(edge.getByText('Tracked workflows',{exact:true})).toHaveCount(0);
+  await expect(edge.getByRole('button',{name:'Export registry'})).toHaveCount(0);
+  await edge.clock.fastForward(31000);
+  assert.equal(edgeReads,2,label+' must suppress the next automatic refresh');
+  await edge.getByRole('button',{name:'Retry verification'}).click();
+  await expect(edge.getByRole('heading',{name:emptyTitle})).toBeVisible();
+  assert.equal(edgeReads,3,label+' must permit manual recovery');
+  await edge.close();
+ }
  // The browser must discard an earlier authorized result after an account switch.
  const wallet=await browser.newPage();
  await wallet.clock.install();
@@ -118,5 +150,5 @@ try{
  await expect(wallet.getByRole('heading',{name:'Sign in',exact:true})).toBeVisible();
  await expect(wallet.getByRole('button',{name:/Synthetic workflow/})).toHaveCount(0);
  assert.equal(walletLogouts,1);
- console.log('Verified compiled Workflows UI: fail closed on 503; no counts/export; late result ignored; automatic backoff; manual recovery shows true empty; cold failure stays retryable; account switch cannot restore an older authorized result.');
+ console.log('Verified compiled Workflows UI: fail closed on JSON/HTML 503 and empty 429; no counts/export; late result ignored; automatic backoff; manual recovery shows true empty; cold failure stays retryable; account switch cannot restore an older authorized result.');
 }finally{await browser?.close();await new Promise(r=>server.close(r));}

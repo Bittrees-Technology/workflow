@@ -7,7 +7,14 @@ import { LoginPanel, EmailSignIn, EthereumSignIn } from "./shared/login/LoginPan
 import React,{useState,useEffect,useRef} from 'react';import {createRoot} from 'react-dom/client';
 import {Workflow,ShieldCheck,Globe,Activity,Plus,Search,ChevronRight,ArrowUpRight,Play,Pause,Users,Bot,X,Check,ExternalLink,Trash2,RefreshCw,Wallet,Download,Layers,Link,Clock,LogOut,AlertCircle} from 'lucide-react';
 import {createSiweMessage} from 'viem/siwe';import {siteUrl,sites} from '../lib/sites.mjs';import './style.css';
-async function api(path,body){const r=await fetch('/api/'+path,{cache:'no-store',method:body===undefined?'GET':'POST',headers:body===undefined?{}:{'Content-Type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)});const data=await r.json();if(!r.ok)throw Object.assign(Error(data.error||'Unable to complete request.'),{status:r.status});return data;}
+async function api(path,body){
+ const r=await fetch('/api/'+path,{cache:'no-store',method:body===undefined?'GET':'POST',headers:body===undefined?{}:{'Content-Type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)});
+ if(r.ok)return r.json();
+ // Gateways and rate limiters do not always send an API JSON error.
+ const data=await r.json().catch(()=>null);
+ const message=typeof data?.error==='string'&&data.error.trim()?data.error:'Unable to complete request.';
+ throw Object.assign(Error(message),{status:r.status});
+}
 const short=a=>a.slice(0,6)+'…'+a.slice(-4);
 function save(name,data){const u=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=u;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(u),1000);}
 const Badge=({kind,children})=><span className={'badge '+(kind||'')}>{children}</span>;
