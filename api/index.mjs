@@ -1,4 +1,5 @@
-import {authorizeCrmNoteReadback,crmNoteReadbackEnabled,readCrmNoteReview} from '../lib/crm-note-readback.mjs';
+import {createPrivateNoteHostPorts} from '../lib/private-note-approval.mjs';
+import {crmNoteReadbackEnabled,readCrmNoteReview} from '../lib/crm-note-readback.mjs';
 import {approveCrmNote,crmNoteReviewEnabled,visibleCrmNoteReviews} from '../lib/crm-note-review.mjs';
 import {issueCrmResultLease,crmResultLeaseEnabled} from '../lib/crm-result-lease-proof.mjs';
 import {intakeCrmAssignment,completeCrmAssignment,crmAssignmentLifecycleEnabled} from '../lib/crm-assignment-lifecycle.mjs';
@@ -29,7 +30,7 @@ const hash=v=>createHash('sha256').update(v).digest('hex'),origin=()=>process.en
 const cookie=(req,name)=>String(req.headers.cookie||'').split(';').map(x=>x.trim()).find(x=>x.startsWith(name+'='))?.slice(name.length+1)||'';
 const setCookie=(res,name,value,age)=>res.setHeader('Set-Cookie',`${name}=${value}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${age}`);
 const uuid=v=>typeof v==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(v);
-export function createHandler({connect=()=>boundedSql(neon(process.env.DATABASE_URL)),connectAuthority=()=>process.env.ROLES_DATABASE_URL?boundedSql(neon(process.env.ROLES_DATABASE_URL)):null,fetcher=fetch,sources=readSources,readAdministration=readProjectAdministration,readPersonalAuthority=readScopedAuthority,readCrmNoteApproval=null,allowPrivateNoteReadback=false,reportFailure=summary=>console.error(JSON.stringify(summary))}={}){return async function handler(req,res){
+export function createHandler({connect=()=>boundedSql(neon(process.env.DATABASE_URL)),connectAuthority=()=>process.env.ROLES_DATABASE_URL?boundedSql(neon(process.env.ROLES_DATABASE_URL)):null,fetcher=fetch,sources=readSources,readAdministration=readProjectAdministration,readPersonalAuthority=readScopedAuthority,readCrmNoteApproval=null,readPrivateNoteBinding=null,authorizePrivateNoteReadback=null,reportFailure=summary=>console.error(JSON.stringify(summary))}={}){return async function handler(req,res){
  res.setHeader('Cache-Control','no-store');res.setHeader('X-Robots-Tag','noindex');
  const send=(status,body)=>res.status(status).json(body);
  let diagnosticRoute='unknown';
@@ -73,12 +74,23 @@ export function createHandler({connect=()=>boundedSql(neon(process.env.DATABASE_
  }
  const noteReadback=/^task-runs\/([0-9a-f-]{36})\/note-review\/(paused|committed)$/.exec(route);
  if(noteReadback){
- if(allowPrivateNoteReadback!==true||!crmNoteReadbackEnabled())throw fail('Not found.',404);
+ if(typeof readPrivateNoteBinding!=='function'||typeof authorizePrivateNoteReadback!=='function'||!crmNoteReadbackEnabled())throw fail('Not found.',404);
  if(req.method!=='POST')return send(405,{error:'Method not allowed.'});
  if(new URL(req.url,origin()).search)throw fail('Exact note readback route required.',400);
- const verified=authorizeCrmNoteReadback(noteReadback[2],noteReadback[1],req.headers,req.body,{
- token:process.env.WORKFLOW_MCP_DEVICE_TOKEN,decisionKey:process.env.ROLES_MCP_DECISION_PUBLIC_KEY});
- return send(200,await readCrmNoteReview(connect(),noteReadback[2],verified));
+ const verified=authorizePrivateNoteReadback(noteReadback[2],noteReadback[1],req.headers,req.body);
+ const unavailable=()=>fail('Current exact CRM note readback is unavailable.',403);
+ function scopedBinding(){
+  const bound=readPrivateNoteBinding(verified);
+  if(!bound||typeof bound.owner!=='string'||!bound.owner||!Number.isSafeInteger(bound.deadline)||bound.deadline<=Date.now()||
+   typeof bound.digest!=='string'||!/^[a-f0-9]{64}$/.test(bound.digest))throw unavailable();
+  return bound;
+ }
+ const before=scopedBinding();
+ const data=await readCrmNoteReview(connect(),noteReadback[2],verified,{expectedOwner:before.owner,deadline:before.deadline});
+ const after=scopedBinding(),expiresAt=data.expiresAt??data.reviewExpiresAt;
+ if(after.digest!==before.digest||after.owner!==before.owner||after.deadline!==before.deadline||
+    !Number.isSafeInteger(expiresAt)||expiresAt<=Date.now()||expiresAt>before.deadline)throw unavailable();
+ return send(200,data);
  }
  const resultLease=/^task-runs\/([0-9a-f-]{36})\/crm-result-lease$/.exec(route);
  if(resultLease){
@@ -267,5 +279,11 @@ export function createHandler({connect=()=>boundedSql(neon(process.env.DATABASE_
  throw fail('Not found.',404);
  }catch(e){if(!e.status&&e.name!=='ZodError'){try{reportFailure(serviceDiagnostic(e,diagnosticRoute));}catch{/* Diagnostics cannot alter the protected response. */}}return send(e.status|| (e.name==='ZodError'?400:503),{error:e.status?e.message:e.name==='ZodError'?'Check the workflow fields and step execution types.':'The workflow service is temporarily unavailable.'});}
 }
+}
+// A deployment must deliberately compose already authenticated private ports.
+// The ordinary exported handler remains off regardless of environment flags.
+export function createPrivateNoteHost(ports, handlerOptions) {
+ const composed=createPrivateNoteHostPorts(ports);
+ return composed ? createHandler({...handlerOptions,...composed}) : null;
 }
 export default createHandler();

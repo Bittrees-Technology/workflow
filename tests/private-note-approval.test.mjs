@@ -3,7 +3,7 @@ import { createHash, generateKeyPairSync, randomUUID, sign } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { createPrivateNoteApproval } from '../lib/private-note-approval.mjs';
-import { createHandler } from '../api/index.mjs';
+import { createHandler, createPrivateNoteHost } from '../api/index.mjs';
 import { crmAssignmentProofMessage } from '../lib/crm-assignment-lifecycle.mjs';
 import { canonical, DECISION_ENDPOINT, decisionMessage } from '../lib/device-roles-proof.mjs';
 import { withDaoIntakeFixture } from './fixtures/private-note-intake.mjs';
@@ -12,6 +12,8 @@ const hash = value => createHash('sha256').update(canonical(value)).digest('hex'
 
 test('explicit Workflows run approval queues one note job under current independent consent', { timeout: 125_000 }, async t => {
   let keys = generateKeyPairSync('ed25519');
+  const policyDigest = 'a'.repeat(64);
+  const crmOwnerId = randomUUID();
   const origin = 'https://workflows-fixture.invalid';
   const noNetwork = () => assert.fail('Unexpected outbound request');
   t.mock.method(globalThis, 'fetch', noNetwork);
@@ -49,13 +51,13 @@ test('explicit Workflows run approval queues one note job under current independ
     await sql.query(readFileSync(new URL('../migrations/005-crm-note-readback.sql', import.meta.url), 'utf8'), []);
     const addReview = () => sql`INSERT INTO workflow_crm_note_reviews
       (run_id,run_revision,workflow_id,workflow_revision,task_id,task_revision,project_id,connection_id,
-       principal,tenant,workspace,credential_id,runtime_digest,runtime_lease_id,expires_at)
+       principal,tenant,workspace,credential_id,runtime_digest,runtime_lease_id,crm_owner_id,expires_at)
       VALUES (${runId},1,${workflowId},1,${taskId},2,${projectId},${connectionId},
-       ${principal},${tenant},${workspace},${credentialId},${runtimeBindingDigest},${leaseId},now()+interval '10 minutes')`;
-    const [policyRecord] = await sql`SELECT document FROM roles_authority_policies WHERE digest='fixture-policy'`;
+       ${principal},${tenant},${workspace},${credentialId},${runtimeBindingDigest},${leaseId},${crmOwnerId},now()+interval '10 minutes')`;
+    const [policyRecord] = await sql`SELECT document FROM roles_authority_policies WHERE digest=${policyDigest}`;
     const policy = policyRecord.document;
     policy.roles[0].actions.push('workflow.history.read');
-    await sql`UPDATE roles_authority_policies SET document=${policy}::jsonb WHERE digest='fixture-policy'`;
+    await sql`UPDATE roles_authority_policies SET document=${policy}::jsonb WHERE digest=${policyDigest}`;
     const session = randomUUID();
     const sessionHash = createHash('sha256').update(session).digest('hex');
     await sql`INSERT INTO workflow_sessions(hash,identity,expires_at,authenticated_at) VALUES
@@ -71,7 +73,7 @@ test('explicit Workflows run approval queues one note job under current independ
       const decision = {
         version: 1, issuer: 'https://roles.bittrees.org', audience: 'https://mcp.bittrees.org', request,
         allowed: true, requiresSourceAuthorization: true, checkedAt: now, expiresAt: now + 5000,
-        policyVersion: 1, policyDigest: 'fixture-policy', leaseId, ...change,
+        policyVersion: 1, policyDigest, leaseId, ...change,
       };
       return { decision, signature: sign(null, Buffer.from(decisionMessage(decision)), keys.privateKey).toString('base64') };
     };
@@ -102,12 +104,13 @@ test('explicit Workflows run approval queues one note job under current independ
     };
     const privatePin = { review: { owner, originalRunId: runId, originalRunRevision: 1,
       connectionId, tenant, workspace, credentialId, runtimeBindingDigest, leaseId,
-      policyDigest:'fixture-policy', assignment, destination:'crm-task-note-only' },
+      policyDigest, assignment, destination:'crm-task-note-only' },
       expiresAt: Date.now() + 120000 };
     let privateMode = 'live', rolePort = 0, crmPort = 0, composedApproval, shortDeadline;
     const privatePorts = {
       current: () => privateMode === 'unbound' ? null : privateMode === 'wrong-task'
         ? {...privatePin, review:{...privatePin.review, assignment:{...assignment, taskRevision:3}}}
+        : privateMode === 'other-owner' ? {...privatePin,review:{...privatePin.review,owner:'0x'+'b'.repeat(40)}}
         : privateMode === 'expired-pin' ? {...privatePin, expiresAt: Date.now()-1}
         : privateMode === 'extended-proof' ? {...privatePin, expiresAt: shortDeadline} : privatePin,
       async decideClaim(request) {
@@ -211,10 +214,84 @@ test('explicit Workflows run approval queues one note job under current independ
     privateMode = 'live';
     {
       mode = undefined;
+      let connectCount = 0, revokeAtRead = false;
+      const hostSql = (...args) => sql(...args);
+      hostSql.query = async (query, args) => {
+        const rows = await sql.query(query,args);
+        if (revokeAtRead && query.includes('exact_review AS')) privateMode='unbound';
+        return rows;
+      };
+      const hostOptions = {
+        connect: () => { connectCount++; return hostSql; },
+        connectAuthority: () => hostSql, fetcher: noNetwork, readAdministration: noNetwork,
+        reportFailure: reason => t.diagnostic(JSON.stringify(reason)),
+      };
+      const crmSourceBearer='fixture-crm-'+randomUUID(), mcpCommittedBearer='fixture-mcp-'+randomUUID();
+      const hostPorts={...privatePorts,readbackCredentials:{crmSourceBearer,mcpCommittedBearer}};
+      assert.equal(createPrivateNoteHost(hostPorts,hostOptions),null);
+      process.env.WORKFLOW_CRM_NOTE_READBACK_ENABLED = '1';
+      assert.equal(createPrivateNoteHost({...hostPorts, decideClaim: undefined},hostOptions),null);
+      assert.equal(createPrivateNoteHost(privatePorts,hostOptions),null);
+      assert.equal(createPrivateNoteHost({...hostPorts,readbackCredentials:{crmSourceBearer,mcpCommittedBearer:crmSourceBearer}},hostOptions),null);
+      assert.equal(createPrivateNoteHost({...hostPorts,readbackCredentials:{crmSourceBearer:token,mcpCommittedBearer}},hostOptions),null);
+      handler = createPrivateNoteHost(hostPorts,hostOptions);
+      assert.equal(typeof handler,'function');
+      const read = (phase, change={}, purpose, bearer=phase==='paused'?crmSourceBearer:mcpCommittedBearer) => {
+        const body={version:1,connectionId,assignment,originalRunId:runId,originalRunRevision:1,destination:'crm-task-note-only',...change};
+        const decision = decide('workflow:claim', body.assignment.assignmentId, {
+          tool:purpose || (phase==='paused'?'workflow_crm_paused_note_readback':'workflow_crm_task'),
+          arguments:{connectionId:body.connectionId,workflowId:body.assignment.workflowId,assignmentDigest:hash(body.assignment)},
+        });
+        const envelope=Buffer.from(JSON.stringify(decision)).toString('base64url');
+        return call('task-runs/' + body.originalRunId + '/note-review/' + phase, body, {
+          headers:{authorization:'Bearer '+bearer,'x-bittrees-roles-decision':envelope},
+        });
+      };
+      const mounted=handler;
+      handler=createHandler({connect:noNetwork,connectAuthority:noNetwork,fetcher:noNetwork});
+      assert.equal((await read('paused')).status,404,'all enabled flags cannot mount the default handler');
+      handler=mounted;
+      const beforeRead = connectCount;
+      assert.equal((await call('task-runs/'+runId+'/note-review/paused',{},{
+        headers:{authorization:'Bearer invalid','x-bittrees-roles-decision':'not-a-proof'},
+      })).status,403);
+      assert.equal((await read('paused',{assignment:{...assignment,taskRevision:3}})).status,403);
+      assert.equal((await read('paused',{},'workflow_crm_task')).status,403);
+      assert.equal((await read('paused',{},undefined,mcpCommittedBearer)).status,403);
+      assert.equal((await read('committed',{},'workflow_crm_paused_note_readback',crmSourceBearer)).status,403);
+      assert.equal((await read('paused',{},undefined,token)).status,403);
+      assert.equal((await read('committed',{},undefined,token)).status,403);
+      assert.equal(connectCount,beforeRead,'wrong task, purpose or caller never accesses storage');
+      privateMode='other-owner';
+      assert.equal((await read('paused')).status,403,'pin owner must match the recorded device and run owner');
+      privateMode='live';
+      assert.equal((await read('committed')).status,403,'uncommitted run is not executable');
+      shortDeadline=Date.now()+3000;
+      privateMode='extended-proof';
+      const paused=await read('paused');
+      assert.equal(paused.status,200,JSON.stringify(paused));
+      assert.equal(paused.data.status,'paused');
+      assert.equal(paused.data.ownerId,crmOwnerId);
+      assert.equal(paused.data.completeTask,false);
+      assert.equal(paused.data.expiresAt,shortDeadline,'exact host deadline bounds the response');
+      privateMode='live';
+      revokeAtRead=true;
+      assert.equal((await read('paused')).status,403,'revocation after storage read suppresses disclosure');
+      revokeAtRead=false;privateMode='live';
       const approved = await approve();
       assert.deepEqual(approved, { status: 200, data: { id: runId, queued: true, replayed: false } });
       // Drop the reply and create a fresh handler. Recovery uses the same durable job.
-      handler = simulateApproval();
+      assert.equal((await read('paused')).status,403,'committed run no longer authorizes paused readback');
+      const committed=await read('committed');
+      assert.equal(committed.status,200,JSON.stringify(committed));
+      assert.equal(committed.data.jobCount,1);
+      assert.equal(committed.data.originalOperationId,assignmentId);
+      assert.equal(committed.data.approvalEventCount,1);
+      const crmCommitted=await read('committed',{},undefined,crmSourceBearer);
+      assert.equal(crmCommitted.status,200,JSON.stringify(crmCommitted));
+      assert.equal(crmCommitted.data.originalOperationId,assignmentId);
+      assert.equal(crmCommitted.data.jobCount,1);
+      handler = createPrivateNoteHost(hostPorts,hostOptions);
       const replay = await Promise.all([approve(), approve()]);
       assert.deepEqual(replay, Array(2).fill({ status: 200, data: { id: runId, queued: true, replayed: true } }));
       assert.deepEqual(await sql`SELECT run_id,connection_id,state FROM workflow_device_jobs`, [
@@ -228,5 +305,5 @@ test('explicit Workflows run approval queues one note job under current independ
       assert.equal((await sql`SELECT document FROM workflow_runs WHERE id=${runId}`)[0].document.status, 'running');
       assert.deepEqual(await sql`SELECT id FROM workflow_runs WHERE id<> ${runId}`, []);
     }
-  }, { validForMs: 150_000 });
+  }, { validForMs: 150_000, policyDigest });
 });
