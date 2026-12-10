@@ -1,4 +1,4 @@
-import {createPrivateNoteHostPorts} from '../lib/private-note-approval.mjs';
+import {createFixedPausedCrmConsent,createPrivateNoteHostPorts} from '../lib/private-note-approval.mjs';
 import {crmNoteReadbackEnabled,readCrmNoteReview} from '../lib/crm-note-readback.mjs';
 import {approveCrmNote,crmNoteReviewEnabled,visibleCrmNoteReviews} from '../lib/crm-note-review.mjs';
 import {issueCrmResultLease,crmResultLeaseEnabled} from '../lib/crm-result-lease-proof.mjs';
@@ -30,7 +30,7 @@ const hash=v=>createHash('sha256').update(v).digest('hex'),origin=()=>process.en
 const cookie=(req,name)=>String(req.headers.cookie||'').split(';').map(x=>x.trim()).find(x=>x.startsWith(name+'='))?.slice(name.length+1)||'';
 const setCookie=(res,name,value,age)=>res.setHeader('Set-Cookie',`${name}=${value}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${age}`);
 const uuid=v=>typeof v==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(v);
-export function createHandler({connect=()=>boundedSql(neon(process.env.DATABASE_URL)),connectAuthority=()=>process.env.ROLES_DATABASE_URL?boundedSql(neon(process.env.ROLES_DATABASE_URL)):null,fetcher=fetch,sources=readSources,readAdministration=readProjectAdministration,readPersonalAuthority=readScopedAuthority,readCrmNoteApproval=null,readPrivateNoteBinding=null,authorizePrivateNoteReadback=null,reportFailure=summary=>console.error(JSON.stringify(summary))}={}){return async function handler(req,res){
+export function createHandler({connect=()=>boundedSql(neon(process.env.DATABASE_URL)),connectAuthority=()=>process.env.ROLES_DATABASE_URL?boundedSql(neon(process.env.ROLES_DATABASE_URL)):null,fetcher=fetch,sources=readSources,readAdministration=readProjectAdministration,readPersonalAuthority=readScopedAuthority,readCrmNoteApproval=null,readPrivateNoteBinding=null,authorizePrivateNoteReadback=null,readPrivateNoteReplayBinding=null,reportFailure=summary=>console.error(JSON.stringify(summary))}={}){return async function handler(req,res){
  res.setHeader('Cache-Control','no-store');res.setHeader('X-Robots-Tag','noindex');
  const send=(status,body)=>res.status(status).json(body);
  let diagnosticRoute='unknown';
@@ -260,7 +260,7 @@ export function createHandler({connect=()=>boundedSql(neon(process.env.DATABASE_
  if(!crmNoteReviewEnabled(readCrmNoteApproval))throw fail('CRM note approvals are not enabled.',503);
  if(!canExecute(p,context,w))throw fail('Roles has not granted workflow execution.',403);
  return send(200,await approveCrmNote(sql,actor,w.id,b,{
- readApproval:readCrmNoteApproval,token:process.env.WORKFLOW_MCP_DEVICE_TOKEN,
+ readApproval:readCrmNoteApproval,readReplayBinding:readPrivateNoteReplayBinding,token:process.env.WORKFLOW_MCP_DEVICE_TOKEN,
  crmKey:process.env.WORKFLOW_CRM_ASSIGNMENT_PUBLIC_KEY,decisionKey:process.env.ROLES_MCP_DECISION_PUBLIC_KEY,
  refreshAuthority:owner=>accessSnapshot(sql,owner,{authoritySql,readProjectAdministration:readAdministration}),
  }));
@@ -285,5 +285,13 @@ export function createHandler({connect=()=>boundedSql(neon(process.env.DATABASE_
 export function createPrivateNoteHost(ports, handlerOptions) {
  const composed=createPrivateNoteHostPorts(ports);
  return composed ? createHandler({...handlerOptions,...composed}) : null;
+}
+// Deliberate private installation with fixed CRM transport. Identity/decision
+// custody and the exact live pin still come from the reviewed server host.
+export function createPrivateNotePilotDeployment({
+ env=process.env,current,decideClaim,readbackCredentials,crmDatasetBearer,crmTransport,now=Date.now,
+}={},handlerOptions) {
+ const readPausedConsent=createFixedPausedCrmConsent({env,current,readbackCredentials,crmDatasetBearer,crmTransport,now});
+ return readPausedConsent?createPrivateNoteHost({env,current,decideClaim,readbackCredentials,readPausedConsent,now},handlerOptions):null;
 }
 export default createHandler();

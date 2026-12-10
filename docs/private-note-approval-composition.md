@@ -39,6 +39,32 @@ handler rechecks the binding after its storage read, so revocation or pin
 replacement during the read prevents disclosure. Paused and committed evidence
 remain non-interchangeable. No browser cookie or origin authorizes readback.
 
+`createPrivateNotePilotDeployment` supplies the fixed Workflows → CRM transport
+for a deliberate private host installation. It takes a dedicated CRM dataset
+bearer in server custody, distinct from both reverse readback bearers and the
+generic Workflows device token, and an explicit authenticated `crmTransport`
+port. There is no default global fetch: a bare HTTPS request with the dataset
+bearer is not the private host transport identity that CRM verifies. The port
+must prove that identity and must not send browser fetch metadata. It does not read a bearer from the request or
+choose a URL from the request, environment or pin. It only posts the exact
+body and independently checked claim decision to
+`https://crm.bittrees.org/api/private/workflow-note-consent/paused`. It does not
+call the separate committed issuer or any generic task route. No redirects,
+cookies, query parameters or alternate origins. The source read uses a timeout
+bounded by the signed decision and original pin (at most five seconds), and
+accepts only the exact endpoint's HTTP 200 JSON response with a hard decoded
+body bound of 12 KB. The pin and claim decision are rechecked after the
+response, and the original intake verifies the actual CRM signature and scope.
+
+A lost approval response is recovered locally. The currently authorized owner
+must still match the exact reviewed task and pin, current policy and queue
+stamp, live device and lease, run, and a single durable job and approval event.
+This returns the original receipt only; it cannot reopen the paused CRM
+issuer, append content or enqueue work. It is not authority for pickup or a
+replacement for separately verified CRM postapproval consent. Missing,
+changed, expired, revoked or ambiguous evidence holds instead of manufacturing
+a receipt.
+
 This is unmounted composition, not evidence that the live host can authenticate
 either port. Deployment needs separately reviewed private wiring at both ends:
 a current native/service-signed decision delivery channel that does not export
@@ -50,7 +76,9 @@ Acceptance invokes the actual `runs/update` Request handler with authenticated
 fictional owner, signed synthetic proofs and disposable PGlite. Negative cases
 must leave no job. Verify both actual readback paths, the wrong task/purpose and
 owner, deadline capping, and a revocation between database result and response.
-Confirm one job and event despite replay, with no external request. The existing native composition mode uses its separately pinned
+Exercise the fixed peer URL through a synthetic HTTP Request/Response, with
+redirect, extra bytes, bad origin/status/type, invalid proof, deadline and
+revocation failures holding approval. Confirm one job and event despite replay, with no external request. The existing native composition mode uses its separately pinned
 readers; this change does not run or authorize an installed worker.
 
 The default production factory leaves protected paused/committed readbacks

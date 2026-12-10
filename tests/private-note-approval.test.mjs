@@ -3,7 +3,7 @@ import { createHash, generateKeyPairSync, randomUUID, sign } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { createPrivateNoteApproval } from '../lib/private-note-approval.mjs';
-import { createHandler, createPrivateNoteHost } from '../api/index.mjs';
+import { createHandler, createPrivateNoteHost, createPrivateNotePilotDeployment } from '../api/index.mjs';
 import { crmAssignmentProofMessage } from '../lib/crm-assignment-lifecycle.mjs';
 import { canonical, DECISION_ENDPOINT, decisionMessage } from '../lib/device-roles-proof.mjs';
 import { withDaoIntakeFixture } from './fixtures/private-note-intake.mjs';
@@ -118,7 +118,8 @@ test('explicit Workflows run approval queues one note job under current independ
         assert.deepEqual(request,{review:privatePin.review,operationId:assignmentId,
           action:'workflow:claim',parameters:claimParams(assignmentId)});
         return decide('workflow:claim', assignmentId,
-          privateMode === 'wrong-purpose' ? {...request.parameters,tool:'workflow_crm_task'} : request.parameters);
+          privateMode === 'wrong-purpose' ? {...request.parameters,tool:'workflow_crm_task'} : request.parameters,
+          privateMode === 'short-decision' ? {expiresAt:Date.now()+200} : {});
       },
       async readPausedConsent(body, decision) {
         crmPort++;
@@ -128,7 +129,7 @@ test('explicit Workflows run approval queues one note job under current independ
         if(privateMode === 'revoked-in-flight') privateMode = 'unbound';
         if(privateMode === 'disabled-in-flight') process.env.WORKFLOW_PRIVATE_NOTE_APPROVAL_ENABLED = '0';
         const raw = crmProofSigner({kind:'workflow-note-consent',originalRunId:runId,tenant,workspace,connectionId,
-          assignmentDigest:hash(assignment),destination:'crm-task-note-only'},Date.now()+5000);
+          assignmentDigest:hash(assignment),destination:'crm-task-note-only'},decision.decision.expiresAt);
         const result=JSON.parse(Buffer.from(raw,'base64url'));
         if(privateMode === 'tampered-proof') result.proof.tenant = 'other';
         return result;
@@ -218,7 +219,7 @@ test('explicit Workflows run approval queues one note job under current independ
       const hostSql = (...args) => sql(...args);
       hostSql.query = async (query, args) => {
         const rows = await sql.query(query,args);
-        if (revokeAtRead && query.includes('exact_review AS')) privateMode='unbound';
+        if (revokeAtRead && (query.includes('exact_review AS') || query.includes('exact_receipt AS'))) privateMode='unbound';
         return rows;
       };
       const hostOptions = {
@@ -278,6 +279,70 @@ test('explicit Workflows run approval queues one note job under current independ
       revokeAtRead=true;
       assert.equal((await read('paused')).status,403,'revocation after storage read suppresses disclosure');
       revokeAtRead=false;privateMode='live';
+      // Build the explicit host through the fixed URL transport, with no live
+      // outbound network and no inherited gateway/dataset credential aliases.
+      const fixedEndpoint='https://crm.bittrees.org/api/private/workflow-note-consent/paused';
+      const crmDatasetBearer='7'.repeat(64);
+      let peerMode='ok', fixedCalls=0, sourceSignal;
+      const fixedFetch = async (url, options) => {
+        fixedCalls++;
+        assert.equal(url,fixedEndpoint);
+        assert.equal(options.redirect,'error');
+        assert.equal(options.credentials,'omit');
+        assert.equal(options.cache,'no-store');
+        assert.ok(options.signal instanceof AbortSignal&&!options.signal.aborted);
+        sourceSignal=options.signal;
+        if(peerMode==='stall'){
+          await new Promise(resolve=>setTimeout(resolve,700));
+          return new Response(null,{status:503});
+        }
+        const req=new Request(url,options);
+        assert.equal(req.method,'POST');
+        assert.equal(req.headers.get('authorization'),'Bearer '+crmDatasetBearer);
+        assert.equal(req.headers.get('content-type'),'application/json');
+        assert.equal(req.headers.has('origin'),false);
+        assert.equal(req.headers.has('cookie'),false);
+        const body=await req.json();
+        const proof=JSON.parse(Buffer.from(req.headers.get('x-bittrees-roles-decision'),'base64url'));
+        if(peerMode==='redirect')return Response.redirect('https://untrusted.invalid/');
+        // CRM's real paused issuer checks Workflows twice using separately
+        // signed, pause-specific readback before signing consent.
+        if((await read('paused')).status!==200)throw Error('Paused CRM source refused committed Workflows state.');
+        const consent=await privatePorts.readPausedConsent(body,proof);
+        if((await read('paused')).status!==200)throw Error('Paused CRM source refused changed Workflows state.');
+        if(peerMode==='revoked')privateMode='unbound';
+        if(peerMode==='extended')consent.proof.expiresAt=Date.now()+6000;
+        if(peerMode==='tampered')consent.proof.tenant='another-tenant';
+        let response=Response.json(consent);
+        if(peerMode==='over-limit')response=new Response(new ReadableStream({start(controller){
+          controller.enqueue(new Uint8Array(9000));controller.enqueue(new Uint8Array(4000));controller.close();
+        }}),{headers:{'content-type':'application/json'}});
+        if(peerMode==='bad-type')response=new Response('<h1>gateway unavailable</h1>',{headers:{'content-type':'text/html'}});
+        if(peerMode==='unavailable')response=Response.json({error:'fixture'}, {status:503});
+        Object.defineProperty(response,'url',{value:peerMode==='wrong-url'?'https://untrusted.invalid/':fixedEndpoint});
+        return response;
+      };
+      const installation={...hostPorts,crmDatasetBearer,crmTransport:fixedFetch};
+      assert.equal(createPrivateNotePilotDeployment({...installation,crmTransport:undefined},hostOptions),null);
+      assert.equal(createPrivateNotePilotDeployment({...installation,crmDatasetBearer:undefined},hostOptions),null);
+      assert.equal(createPrivateNotePilotDeployment({...installation,crmDatasetBearer:token},hostOptions),null);
+      assert.equal(createPrivateNotePilotDeployment({...installation,readbackCredentials:{...hostPorts.readbackCredentials,crmSourceBearer:crmDatasetBearer}},hostOptions),null);
+      const fixed=()=>createPrivateNotePilotDeployment(installation,hostOptions);
+      handler=fixed();
+      assert.equal(typeof handler,'function');
+      privateMode='wrong-purpose';
+      assert.equal((await approve()).status,403);
+      assert.equal(fixedCalls,0,'an incorrect Roles purpose never reaches CRM');
+      privateMode='short-decision';peerMode='stall';
+      assert.equal((await approve()).status,403);
+      assert.equal(sourceSignal?.aborted,true,'signed decision cutoff aborts a stalled peer');
+      privateMode='live';
+      for(peerMode of ['redirect','wrong-url','over-limit','bad-type','unavailable','revoked','extended','tampered']){
+        assert.equal((await approve()).status,403,peerMode);
+        privateMode='live';
+        await noJob();
+      }
+      peerMode='ok';
       const approved = await approve();
       assert.deepEqual(approved, { status: 200, data: { id: runId, queued: true, replayed: false } });
       // Drop the reply and create a fresh handler. Recovery uses the same durable job.
@@ -291,9 +356,35 @@ test('explicit Workflows run approval queues one note job under current independ
       assert.equal(crmCommitted.status,200,JSON.stringify(crmCommitted));
       assert.equal(crmCommitted.data.originalOperationId,assignmentId);
       assert.equal(crmCommitted.data.jobCount,1);
-      handler = createPrivateNoteHost(hostPorts,hostOptions);
+      // Lost response: reconnect to a fresh handler. CRM's paused route
+      // cannot authenticate a committed run, and receipt lookup must not call it.
+      handler = fixed();
+      const callsAtCommit=fixedCalls;
       const replay = await Promise.all([approve(), approve()]);
       assert.deepEqual(replay, Array(2).fill({ status: 200, data: { id: runId, queued: true, replayed: true } }));
+      assert.equal(fixedCalls,callsAtCommit);
+      assert.equal((await approve({revision:2})).status,409);
+      privateMode='unbound';
+      assert.equal((await approve()).status,409);
+      privateMode='live';
+      revokeAtRead=true;
+      assert.equal((await approve()).status,409,'pin revoked after receipt read');
+      revokeAtRead=false;privateMode='live';
+      await sql`UPDATE workflow_devices SET revoked_at=now() WHERE id=${connectionId}`;
+      assert.equal((await approve()).status,409);
+      await sql`UPDATE workflow_devices SET revoked_at=NULL WHERE id=${connectionId}`;
+      await sql`UPDATE roles_authority_head SET revision=2 WHERE singleton=true`;
+      assert.equal((await approve()).status,409,'current policy revision must match queued stamp');
+      await sql`UPDATE roles_authority_head SET revision=1 WHERE singleton=true`;
+      const extraEvent=randomUUID();
+      await sql`INSERT INTO workflow_events(id,actor,action,workflow_id,run_id) VALUES(${extraEvent},${owner},'run.crm-note-approved',${workflowId},${runId})`;
+      assert.equal((await approve()).status,409,'ambiguous event journal');
+      await sql`DELETE FROM workflow_events WHERE id=${extraEvent}`;
+      const extraJob=randomUUID();
+      await sql`INSERT INTO workflow_device_jobs(id,run_id,connection_id,step_index) VALUES(${extraJob},${runId},${connectionId},1)`;
+      assert.equal((await approve()).status,409,'ambiguous device job journal');
+      await sql`DELETE FROM workflow_device_jobs WHERE id=${extraJob}`;
+      assert.equal(fixedCalls,callsAtCommit,'no invalid or unknown replay calls CRM');
       assert.deepEqual(await sql`SELECT run_id,connection_id,state FROM workflow_device_jobs`, [
         { run_id: runId, connection_id: connectionId, state: 'queued' },
       ]);
