@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync, randomUUID, sign } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { createHandler } from '../../api/index.mjs';
+import { createHandler, createPrivateNoteHost } from '../../api/index.mjs';
 import { approveCrmNote, crmNoteReviewEnabled } from '../../lib/crm-note-review.mjs';
 import { accessSnapshot } from '../../lib/access.mjs';
 import { canonical, DECISION_ENDPOINT, decisionMessage } from '../../lib/device-roles-proof.mjs';
@@ -29,6 +29,7 @@ test(crmOrigin ? 'CRM owner approval survives a native restart without duplicate
       APP_ORIGIN: origin, DATABASE_URL: 'synthetic-only', WORKFLOW_DEVICE_WORKER_ENABLED: '1',
       WORKFLOW_CRM_ASSIGNMENT_CLAIM_ENABLED: '1', WORKFLOW_CRM_ASSIGNMENT_LIFECYCLE_ENABLED: '1',
       WORKFLOW_CRM_NOTE_REVIEW_ENABLED: '1', WORKFLOW_CRM_NOTE_READBACK_ENABLED: '0',
+      WORKFLOW_PRIVATE_NOTE_APPROVAL_ENABLED: '0',
       WORKFLOW_MCP_DEVICE_TOKEN: token, WORKFLOW_CRM_ASSIGNMENT_PUBLIC_KEY: crmKey,
       ROLES_MCP_DECISION_PUBLIC_KEY: publicPem(keys.publicKey),
     };
@@ -93,11 +94,18 @@ test(crmOrigin ? 'CRM owner approval survives a native restart without duplicate
       assignmentDigest, destination: 'crm-task-note-only',
     }, Date.now() + 5000) });
     let opens = 0;
-    const handler = createHandler({
+    const handlerOptions = {
       connect: () => { opens++; return sql; }, connectAuthority: () => sql, fetcher: noNetwork,
       readAdministration: noNetwork, readCrmNoteApproval: binding => resolveConsent(binding),
       reportFailure: reason => t.diagnostic(JSON.stringify(reason)),
-    });
+    };
+    let handler = createHandler(handlerOptions);
+    const readbackCredentials = { crmSourceBearer: 'fixture-crm-' + randomUUID(), mcpCommittedBearer: 'fixture-mcp-' + randomUUID() };
+    const trustedPin = { review: {
+      owner, originalRunId: runId, originalRunRevision: 1, connectionId, tenant, workspace, credentialId,
+      runtimeBindingDigest: pin.runtimeBindingDigest, leaseId: pin.leaseId, policyDigest, assignment,
+      destination: 'crm-task-note-only',
+    }, expiresAt: Date.now() + 110_000 };
     const call = async (path, body, headers, method = 'POST') => {
       let status, data;
       const responseHeaders = {};
@@ -109,13 +117,32 @@ test(crmOrigin ? 'CRM owner approval survives a native restart without duplicate
     };
     const read = (phase, envelope, data = body, headers = {}, pathId = runId) =>
       call('task-runs/' + pathId + '/note-review/' + phase, data, {
-        authorization: 'Bearer ' + token, 'x-bittrees-roles-decision': packet(envelope), ...headers,
+        authorization: 'Bearer ' + (phase === 'paused' ? readbackCredentials.crmSourceBearer : readbackCredentials.mcpCommittedBearer),
+        'x-bittrees-roles-decision': packet(envelope), ...headers,
       });
     const paused = () => read('paused', proof('workflow_crm_paused_note_readback'));
     const committed = () => read('committed', proof('workflow_crm_task'));
     assert.equal((await paused()).status, 404);
     assert.equal(opens, 0);
     process.env.WORKFLOW_CRM_NOTE_READBACK_ENABLED = '1';
+    assert.equal((await read('paused', proof('workflow_claim'))).status, 404,
+      'The ordinary handler conceals an unmounted private route even for a wrong-purpose proof.');
+    assert.equal((await paused()).status, 404, 'A valid proof cannot mount a missing private binding.');
+    assert.equal(opens, 0);
+    process.env.WORKFLOW_PRIVATE_NOTE_APPROVAL_ENABLED = '1';
+    handler = createPrivateNoteHost({
+      current: () => trustedPin, readbackCredentials,
+      decideClaim: async input => {
+        assert.deepEqual(input.review, trustedPin.review);
+        return proof('workflow_claim');
+      },
+      readPausedConsent: async () => {
+        const consent = await resolveConsent(trustedPin.review);
+        assert.ok(consent, 'The fixture source must supply current independent consent.');
+        return JSON.parse(Buffer.from(consent.crmProof, 'base64url').toString());
+      },
+    }, handlerOptions);
+    assert.equal(typeof handler, 'function');
     for (const [phase, envelope, data, headers, id] of [
       ['paused', proof('workflow_claim')],
       ['paused', proof('workflow_crm_task')],
@@ -128,7 +155,8 @@ test(crmOrigin ? 'CRM owner approval survives a native restart without duplicate
       ['paused', proof('workflow_crm_paused_note_readback', { audience: 'https://fixture.invalid' })],
       ['paused', proof('workflow_crm_paused_note_readback', {}, { expiresAt: Date.now() - 1 })],
       ['paused', proof('workflow_crm_paused_note_readback', {}, { allowed: false })],
-    ]) assert.equal((await read(phase, envelope, data, headers, id)).status, 403);
+    ]) assert.equal((await read(phase, envelope, data, headers, id)).status, 403,
+      JSON.stringify({ phase, tool: envelope.decision.request.parametersDigest, data, headers, id }));
     assert.equal(opens, 0, 'Invalid transport and wrong-purpose proofs are rejected before storage.');
     for (const result of [
       await read('paused', proof('workflow_crm_paused_note_readback'), { ...body, originalRunRevision: 2 }),

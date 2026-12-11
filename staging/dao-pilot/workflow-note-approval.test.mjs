@@ -56,7 +56,9 @@ test('explicit Workflows run approval queues one note job under current independ
     const [policyRecord] = await sql`SELECT document FROM roles_authority_policies WHERE digest='fixture-policy'`;
     const policy = policyRecord.document;
     policy.roles[0].actions.push('workflow.history.read');
-    await sql`UPDATE roles_authority_policies SET document=${policy}::jsonb WHERE digest='fixture-policy'`;
+    const policyDigest = hash(policy);
+    await sql`INSERT INTO roles_authority_policies VALUES (${policyDigest},${policy}::jsonb)`;
+    await sql`UPDATE roles_authority_head SET digest=${policyDigest}`;
     const session = randomUUID();
     const sessionHash = createHash('sha256').update(session).digest('hex');
     await sql`INSERT INTO workflow_sessions(hash,identity,expires_at,authenticated_at) VALUES
@@ -72,7 +74,7 @@ test('explicit Workflows run approval queues one note job under current independ
       const decision = {
         version: 1, issuer: 'https://roles.bittrees.org', audience: 'https://mcp.bittrees.org', request,
         allowed: true, requiresSourceAuthorization: true, checkedAt: now, expiresAt: now + 5000,
-        policyVersion: 1, policyDigest: 'fixture-policy', leaseId, ...change,
+        policyVersion: 1, policyDigest, leaseId, ...change,
       };
       return { decision, signature: sign(null, Buffer.from(decisionMessage(decision)), keys.privateKey).toString('base64') };
     };
@@ -101,16 +103,31 @@ test('explicit Workflows run approval queues one note job under current independ
       if (mode === 'race-device') await sql`UPDATE workflow_devices SET revoked_at=now() WHERE id=${connectionId}`;
       return { crmProof, decision };
     };
-    const simulateApproval = () => createHandler({
+    // Trusted immutable host state, independent of browser input and stable after restart.
+    const replayPin = { review: {
+      owner, originalRunId: runId, originalRunRevision: 1, connectionId, tenant, workspace,
+      credentialId, runtimeBindingDigest, leaseId, policyDigest, assignment, destination: 'crm-task-note-only',
+    }, expiresAt: Date.now() + 110_000 };
+    const readPrivateNoteReplayBinding = input => {
+      assert.deepEqual(input, replayPin.review);
+      return { deadline: replayPin.expiresAt, digest: hash(replayPin) };
+    };
+    const simulateApproval = (withReplayBinding = true) => createHandler({
       connect: () => sql, connectAuthority: () => sql, fetcher: noNetwork,
-      readAdministration: noNetwork, readCrmNoteApproval, reportFailure: reason => t.diagnostic(JSON.stringify(reason)),
+      readAdministration: noNetwork, readCrmNoteApproval,
+      ...(withReplayBinding ? { readPrivateNoteReplayBinding } : {}), reportFailure: reason => t.diagnostic(JSON.stringify(reason)),
     });
     let handler = simulateApproval();
+    let loseApprovalReply = false;
     const call = async (path, body, { method = 'POST', headers = null } = {}) => {
       let status, data;
       await handler({ url: '/api/' + path, method, headers: headers || { origin, cookie: '__Host-workflow=' + session }, body }, {
         setHeader() {}, status(value) { status = value; return this; }, json(value) { data = value; },
       });
+      if (loseApprovalReply && status === 200 && data?.queued && !data.replayed) {
+        loseApprovalReply = false;
+        throw Error('Fixture lost committed approval reply');
+      }
       return { status, data };
     };
     const review = { action: 'approve-crm-note', confirmed: true, workflowId, runId, revision: 1 };
@@ -177,12 +194,17 @@ test('explicit Workflows run approval queues one note job under current independ
     }
     try {
       mode = undefined;
-      const approved = await approve();
-      assert.deepEqual(approved, { status: 200, data: { id: runId, queued: true, replayed: false } });
-      // Drop the reply and create a fresh handler. Recovery uses the same durable job.
+      loseApprovalReply = true;
+      await assert.rejects(approve(), /Fixture lost committed approval reply/);
+      assert.equal((await sql`SELECT count(*)::int AS n FROM workflow_device_jobs`)[0].n, 1);
+      const readsBeforeReplay = reads;
+      mode = 'unknown'; // Recovery must use the committed SQL receipt, not request fresh paused consent.
+      handler = simulateApproval(false);
+      assert.equal((await approve()).status, 409, 'A missing trusted replay binding stays held.');
       handler = simulateApproval();
       const replay = await Promise.all([approve(), approve()]);
       assert.deepEqual(replay, Array(2).fill({ status: 200, data: { id: runId, queued: true, replayed: true } }));
+      assert.equal(reads, readsBeforeReplay, 'Lost-reply recovery does not reissue paused consent.');
       assert.deepEqual(await sql`SELECT run_id,connection_id,state FROM workflow_device_jobs`, [
         { run_id: runId, connection_id: connectionId, state: 'queued' },
       ]);
