@@ -21,6 +21,7 @@ export async function withDaoIntakeFixture(run, { validForMs, crmKeys } = {}) {
     const adapter = connection => {
       const sql = (parts, ...args) => sql.query(parts.reduce((q, part, index) => q + (index ? '$' + index : '') + part, ''), args);
       sql.query = async (statement, args) => (await connection.query(statement, args)).rows;
+      sql.exec = statement => connection.exec(statement);
       return sql;
     };
     const sql = adapter(db);

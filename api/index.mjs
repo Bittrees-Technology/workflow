@@ -1,3 +1,4 @@
+import {authenticateWorkRequest,receiveWorkEvent,receiveWorkValidation,workIntakeEnabled} from '../lib/work-intake.mjs';
 import {createFixedPausedCrmConsent,createPrivateNoteHostPorts} from '../lib/private-note-approval.mjs';
 import {crmNoteReadbackEnabled,readCrmNoteReview} from '../lib/crm-note-readback.mjs';
 import {approveCrmNote,crmNoteReviewEnabled,visibleCrmNoteReviews} from '../lib/crm-note-review.mjs';
@@ -45,6 +46,13 @@ export function createHandler({connect=()=>boundedSql(neon(process.env.DATABASE_
  async current(){const sql=connect(),key=cookie(req,'__Host-workflow');if(!key)return null;const [s]=await sql`SELECT identity,expires_at,authenticated_at FROM workflow_sessions WHERE hash=${hash(key)} AND expires_at>now()`;return s?{key,identity:s.identity,authTime:s.authenticated_at?new Date(s.authenticated_at).getTime():0}:null;},
  async establish(identity,authTime){const sql=connect(),key=randomBytes(32).toString('hex'),expires=Math.min(Date.now()+28800000,authTime+604800000),age=Math.max(0,Math.floor((expires-Date.now())/1000));if(identity.includes('@')){const {policy,context}=await accessSnapshot(sql,identity,{authoritySql:connectAuthority()||sql});if(!(context.subjects.length>1||String(process.env.WORKFLOW_SIGNIN_ALLOWLIST||'').split(',').map(x=>x.trim().toLowerCase()).includes(identity)||(policy?.grants||[]).some(g=>g.principal===identity&&Date.parse(g.expiresAt)>Date.now())))throw Error('Workflow access required');}await sql`INSERT INTO workflow_sessions(hash,identity,expires_at,authenticated_at) VALUES(${hash(key)},${identity},to_timestamp(${expires/1000}),to_timestamp(${authTime/1000}))`;return {key,cookies:[`__Host-workflow=${key}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${age}`]};}
  }});return nodeResponse(await client(await nodeRequest(req,appOrigin)),res);
+ }
+ if(route==='triggers/work'||route==='triggers/work-validation'){
+ if(!workIntakeEnabled())throw fail('Not found.',404);
+ if(req.method!=='POST')return send(405,{error:'Method not allowed.'});
+ if(new URL(req.url,origin()).search)throw fail('Exact work trigger route required.',400);
+ const packet=authenticateWorkRequest(route,req.body);
+ return send(200,await (route==='triggers/work'?receiveWorkEvent:receiveWorkValidation)(connect(),packet));
  }
  if(route==='triggers/index-correction'){
  if(req.method!=='POST')return send(405,{error:'Method not allowed.'});
@@ -206,7 +214,7 @@ export function createHandler({connect=()=>boundedSql(neon(process.env.DATABASE_
  async function readRuns() {
  const readable=items.filter(w=>canViewWorkflow(p,context,w)&&canReadRun(p,context,w)).map(w=>w.id);
  if(!readable.length)return [];
- const rows=await sql`SELECT id,workflow_id,document-'crmAssignmentId'-'crmAssignmentDigest'-'crmCompletionReceipt' AS document,revision,created_at FROM workflow_runs WHERE workflow_id=ANY(${readable}::text[]) ORDER BY created_at DESC LIMIT 100`;
+ const rows=await sql`SELECT id,workflow_id,(CASE WHEN document ? 'workId' THEN document-'acceptanceCriteria'-'sourceRef'-'evidence'-'workOwnerId'-'workProjectId'-'dependsOn'-'parentWorkId' ELSE document END)-'crmAssignmentId'-'crmAssignmentDigest'-'crmCompletionReceipt' AS document,revision,created_at FROM workflow_runs WHERE workflow_id=ANY(${readable}::text[]) ORDER BY created_at DESC LIMIT 100`;
  const ids=rows.map(r=>r.id);
  const jobs=deviceWorkerEnabled()&&ids.length?await sql`SELECT id,run_id,step_index,state,attempts,lease_until,evidence,evidence_hash,completed_at FROM workflow_device_jobs WHERE run_id=ANY(${ids}::uuid[]) ORDER BY step_index`:[];
  const noteReviews=crmNoteReviewEnabled(readCrmNoteApproval)&&ids.length
@@ -267,6 +275,7 @@ export function createHandler({connect=()=>boundedSql(neon(process.env.DATABASE_
  }
  if(!uuid(b.runId)||!Number.isInteger(b.revision))throw fail('Choose a run and its current revision.');const [row]=await sql`SELECT document,revision FROM workflow_runs WHERE id=${b.runId}::uuid AND workflow_id=${w.id}`;if(!row)throw fail('Run not found.',404);if(row.revision!==b.revision)throw fail('Run changed; refresh before retrying.',409);
  let run=row.document;
+ if(run.workId!==undefined&&b.action!=='cancel')throw fail('Governed work requires verified source completion and scoped execution.',409);
  if(run.crmAssignmentDigest!==undefined&&b.action!=='cancel')throw fail('CRM assignments require a verified result receipt.',409);
  assertCorrectionApproval(run,actor,b.action,b.stepIndex);
  if(b.action==='complete')run=advance(run,b.stepIndex,b.note);
