@@ -1,0 +1,44 @@
+{
+  "version": 2,
+  "source": "staging-fixture",
+  "namespace": "dao-unattended-pilot",
+  "pilotId": "dao-pilot-example",
+  "scheduler": {
+    "lastTick": {
+      "at": "2026-12-07T08:03:00Z",
+      "outcome": "idle",
+      "operationId": null
+    },
+    "pause": {
+      "state": "paused",
+      "eventId": "00000000-0000-4000-8000-000000000004",
+      "at": "2026-12-07T08:03:20Z",
+      "actor": "fixture:operator",
+      "reason": "operator-review"
+    }
+  },
+  "runner": {
+    "lastHeartbeatAt": "2026-12-07T08:03:10Z",
+    "staleAfterSeconds": 120,
+    "reportedStoppedAt": null
+  },
+  "pending": {
+    "operationId": "00000000-0000-4000-8000-000000000003",
+    "at": "2026-12-07T08:02:45Z",
+    "reason": "source-unavailable",
+    "retryAt": "2026-12-07T08:06:00Z"
+  },
+  "lastCompletion": {
+    "at": "2026-12-07T07:58:00Z",
+    "assignmentId": "00000000-0000-4000-8000-000000000005",
+    "crm": {
+      "operationId": "00000000-0000-4000-8000-000000000001",
+      "resultDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "workflow": {
+      "operationId": "00000000-0000-4000-8000-000000000002",
+      "crmOperationId": "00000000-0000-4000-8000-000000000001",
+      "resultDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+  }
+}
