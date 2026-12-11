@@ -331,6 +331,13 @@ test('natural native cycles enforce the predecessor and recover one B after a lo
     }
     if (roles) t.diagnostic(`Pinned Roles verifier performed ${roles.selects} SELECT-only inspections; readiness never supplied execution authority`);
     t.diagnostic(`Two natural cycles (${lost.elapsedMs}ms / ${recovered.elapsedMs}ms), one B job, one terminal receipt`);
+    t.diagnostic(JSON.stringify({
+      fixtureOnly: true,
+      predecessor: { taskId: a.intake.body.assignment.taskId, assignmentId: a.intake.assignmentId,
+        runId, crmOperationId: completeA.crmOperationId, completionOperationId: completeA.operationId },
+      successor: { taskId: assignment.taskId, assignmentId: assignment.assignmentId, runId: queued.run_id,
+        crmOperationId: written.operationId, completionOperationId: terminal.operationId, resultDigest: written.resultDigest },
+    }));
   }, approveTemplate, { validForMs: 95_000, crmKeys: postgres?.crm, firstCredentialId, configurePolicy: roles?.configurePolicy });
   assert.equal(network.mock.callCount(), 0);
 });

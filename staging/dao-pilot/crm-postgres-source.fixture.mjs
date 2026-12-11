@@ -36,7 +36,7 @@ function crmFixture(file, plan) {
   const require = createRequire(file);
   const ts = require('typescript');
   const { outputText } = ts.transpileModule(prelude + `
-    const composed = { fixture, pool, reviewTaskConsents, changeTaskConsent, roles, crm, async restart() {
+    const composed = { fixture, pool, reviewTaskConsents, changeTaskConsent, roles, workflow, crm, async restart() {
       await embedded.end();
       pg("pg_ctl", ["-D", plan.data, "-w", "-t", "15", "-m", "fast", "restart"]);
       connect();
@@ -76,7 +76,7 @@ export async function openDisposableCrm(crmRoot) {
       "SELECT current_setting('server_version') AS version,current_setting('listen_addresses') AS tcp",
     )).rows;
     assert.equal(tcp, '');
-    return { ...harness, version, close };
+    return { ...harness, directory, version, close };
   } catch (error) {
     await close();
     throw error;

@@ -38,6 +38,49 @@ separate 24,000-byte request bound corresponds to HTTP 413 in the source.
 These cases do not identify the field or content in Acer's recorded failure.
 The suspect record and live cursor were outside this test.
 
+## Acer runner recovery fixture
+
+`scripts/services/news-proposals.mjs` now requires an explicit
+`NEWS_PROPOSALS_SOURCE_MODULE` for the staged recovery. Its
+`readNextApprovedProjection(cursor)` returns one candidate, a hold, or
+`null` for an empty queue. A candidate carries `position`, `reference`,
+`approvalCheckedAt` and `projection`. The runner performs no legacy archive
+scan and stays disabled without this module.
+
+The [source adapter](../../scripts/services/news-proposal-source.mjs) takes
+a bounded enumerator that returns only `{ position: { time, cid }, reference: { articleId, cid } }`
+and a resolver bound to News' existing `resolveCurrentFeedHandoff`. The
+adapter checks the requested item, full CID and current public feed CID.
+It calls the approval's own display accessor with the same projection ID.
+It verifies the reply's identity and copies only allowlisted display fields.
+The adapter checks the 15-second deadline before and after the accessor.
+The runner checks it again immediately before the POST. Holds report a stable
+code and retain the cursor even when source approval is unavailable.
+
+The runner uses the receiving trigger's schema and request size bound before
+opening the submission configuration. It reports just validation field paths
+and codes. Its local status keeps an opaque key so the same rejection remains
+quiet across restarts. A rejected or mismatched projection makes no POST and
+leaves the cursor unchanged. A lost reply retries the same CID and relies on
+the receiver's existing CID and follow-up-type deduplication. The cursor moves
+only after acknowledgement.
+
+The test imports the actual service entry point with disposable in-memory
+files and a stubbed receiver. It tests stale or unavailable approval, a wrong
+item or current CID, a mismatched projection ID and expiry during config
+read. It also tests a valid dispatch and a lost reply. First review and Word
+Map eligibility are outside this connector.
+
+Before any Acer release, bind the adapter to the News-owned resolver and an
+approved metadata-only enumerator. Package the runner, adapter, shared
+Workflows schema and existing Zod dependency together. Verify the package
+offline and keep the timer paused until a separately approved exact-CID
+acceptance. The fixture uses no live resolver, pool or credentials.
+
+```sh
+node --test tests/news-proposals-runner.test.mjs tests/dao-pilot-news-review-consumer.test.mjs tests/news-trigger.test.mjs
+```
+
 ## Dot handoff
 
 `ready` means the fixture produced a valid input for the existing intake. The
