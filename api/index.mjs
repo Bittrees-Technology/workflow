@@ -224,7 +224,7 @@ export function createHandler({connect=()=>boundedSql(neon(process.env.DATABASE_
  async function readRuns() {
  const readable=items.filter(w=>canViewWorkflow(p,context,w)&&canReadRun(p,context,w)).map(w=>w.id);
  if(!readable.length)return [];
- const rows=await sql`SELECT id,workflow_id,(CASE WHEN document ? 'workId' THEN document-'acceptanceCriteria'-'sourceRef'-'evidence'-'workOwnerId'-'workProjectId'-'dependsOn'-'parentWorkId'-'workDeviceAdmission' ELSE document END)-'crmAssignmentId'-'crmAssignmentDigest'-'crmCompletionReceipt' AS document,revision,created_at FROM workflow_runs WHERE workflow_id=ANY(${readable}::text[]) ORDER BY created_at DESC LIMIT 100`;
+ const rows=await sql`SELECT id,workflow_id,(CASE WHEN document ? 'workId' THEN document-'acceptanceCriteria'-'sourceRef'-'evidence'-'workOwnerId'-'workProjectId'-'dependsOn'-'parentWorkId'-'workDeviceAdmission' ELSE document END)-'crmAssignmentId'-'crmAssignmentDigest'-'crmCompletionReceipt'-'phase4' AS document,revision,created_at FROM workflow_runs WHERE workflow_id=ANY(${readable}::text[]) ORDER BY created_at DESC LIMIT 100`;
  const ids=rows.map(r=>r.id);
  const jobs=deviceWorkerEnabled()&&ids.length?await sql`SELECT id,run_id,step_index,state,attempts,lease_until,evidence,evidence_hash,completed_at FROM workflow_device_jobs WHERE run_id=ANY(${ids}::uuid[]) ORDER BY step_index`:[];
  const noteReviews=crmNoteReviewEnabled(readCrmNoteApproval)&&ids.length
@@ -285,7 +285,7 @@ export function createHandler({connect=()=>boundedSql(neon(process.env.DATABASE_
  }
  if(!uuid(b.runId)||!Number.isInteger(b.revision))throw fail('Choose a run and its current revision.');const [row]=await sql`SELECT document,revision FROM workflow_runs WHERE id=${b.runId}::uuid AND workflow_id=${w.id}`;if(!row)throw fail('Run not found.',404);if(row.revision!==b.revision)throw fail('Run changed; refresh before retrying.',409);
  let run=row.document;
- if(run.workId!==undefined&&b.action!=='cancel')throw fail('Governed work requires verified source completion and scoped execution.',409);
+ if((run.workId!==undefined||run.phase4!==undefined)&&b.action!=='cancel')throw fail('Governed work requires verified source completion and scoped execution.',409);
  if(run.crmAssignmentDigest!==undefined&&b.action!=='cancel')throw fail('CRM assignments require a verified result receipt.',409);
  assertCorrectionApproval(run,actor,b.action,b.stepIndex);
  if(b.action==='complete')run=advance(run,b.stepIndex,b.note);

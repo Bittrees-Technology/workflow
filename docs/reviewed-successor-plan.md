@@ -1,4 +1,10 @@
 # Reviewed successor planning (unmounted)
+The pure planner remains effect-free. The default-off typed queueing mount and
+its explicit operator/source/worker boundaries are now documented in
+[workflow-triggers.md](workflow-triggers.md). It uses existing source intake and
+reviewed owner admission; this does not enable a production scheduler or grant
+an agent execution permission.
+
 The staged DAO chain requires one exact `nextRouteId` and locks the predecessor
 run before producing a handoff. This separate planner covers one bounded,
 pre-reviewed fan-out: an independently verified completion may unlock a reviewed
