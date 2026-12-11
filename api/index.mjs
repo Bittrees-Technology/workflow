@@ -1,3 +1,4 @@
+import {admitWorkRun,workAdmissionEnabled} from '../lib/work-admission.mjs';
 import {authenticateWorkRequest,receiveWorkEvent,receiveWorkValidation,workIntakeEnabled} from '../lib/work-intake.mjs';
 import {createFixedPausedCrmConsent,createPrivateNoteHostPorts} from '../lib/private-note-approval.mjs';
 import {crmNoteReadbackEnabled,readCrmNoteReview} from '../lib/crm-note-readback.mjs';
@@ -186,6 +187,15 @@ export function createHandler({connect=()=>boundedSql(neon(process.env.DATABASE_
   return send(200,await own[action](actor,b));
  }
  if(route==='auth/logout'&&req.method==='POST'){await sql`DELETE FROM workflow_sessions WHERE hash=${hash(cookie(req,'__Host-workflow'))}`;setCookie(res,'__Host-workflow','',0);suppressSso(res,origin());return send(200,{ok:true});}
+ if(route==='work-runs/admit'&&req.method==='POST'){
+ if(!workAdmissionEnabled())throw fail('Not found.',404);
+ if(new URL(req.url,origin()).search)throw fail('Exact work admission route required.',400);
+ await limit('writes',120);
+ const signedAt=Date.parse(session.authenticated_at);
+ if(!Number.isFinite(signedAt)||signedAt>Date.now()+30000||Date.now()-signedAt>600000)throw fail('Sign in again before reviewing device admission.',403);
+ await accessSnapshot(sql,actor,{authoritySql,readProjectAdministration:readAdministration});
+ return send(200,await admitWorkRun(sql,actor,b));
+ }
  if(route==='devices'&&req.method==='GET'){if(!deviceWorkerEnabled())return send(200,{enabled:false,devices:[]});return send(200,{enabled:true,devices:await sql`SELECT id,principal,workflow_id,label,expires_at,revoked_at FROM workflow_devices WHERE owner=${actor} ORDER BY created_at DESC LIMIT 100`});}
  if(route==='devices/grant'&&req.method==='POST'){
  if(!deviceWorkerEnabled())throw fail('Local AI device execution is not enabled.',503);
@@ -214,7 +224,7 @@ export function createHandler({connect=()=>boundedSql(neon(process.env.DATABASE_
  async function readRuns() {
  const readable=items.filter(w=>canViewWorkflow(p,context,w)&&canReadRun(p,context,w)).map(w=>w.id);
  if(!readable.length)return [];
- const rows=await sql`SELECT id,workflow_id,(CASE WHEN document ? 'workId' THEN document-'acceptanceCriteria'-'sourceRef'-'evidence'-'workOwnerId'-'workProjectId'-'dependsOn'-'parentWorkId' ELSE document END)-'crmAssignmentId'-'crmAssignmentDigest'-'crmCompletionReceipt' AS document,revision,created_at FROM workflow_runs WHERE workflow_id=ANY(${readable}::text[]) ORDER BY created_at DESC LIMIT 100`;
+ const rows=await sql`SELECT id,workflow_id,(CASE WHEN document ? 'workId' THEN document-'acceptanceCriteria'-'sourceRef'-'evidence'-'workOwnerId'-'workProjectId'-'dependsOn'-'parentWorkId'-'workDeviceAdmission' ELSE document END)-'crmAssignmentId'-'crmAssignmentDigest'-'crmCompletionReceipt' AS document,revision,created_at FROM workflow_runs WHERE workflow_id=ANY(${readable}::text[]) ORDER BY created_at DESC LIMIT 100`;
  const ids=rows.map(r=>r.id);
  const jobs=deviceWorkerEnabled()&&ids.length?await sql`SELECT id,run_id,step_index,state,attempts,lease_until,evidence,evidence_hash,completed_at FROM workflow_device_jobs WHERE run_id=ANY(${ids}::uuid[]) ORDER BY step_index`:[];
  const noteReviews=crmNoteReviewEnabled(readCrmNoteApproval)&&ids.length

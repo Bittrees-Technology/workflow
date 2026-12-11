@@ -16,6 +16,7 @@ test('actual protected CRM completion atomically records pending evidence and re
  t.after(()=>{for(const [name,value] of [['WORKFLOW_WORK_INTAKE_ENABLED',prior.flag],['WORKFLOW_WORK_EVENT_PRIVATE_KEY',prior.key]])if(value===undefined)delete process.env[name];else process.env[name]=value;});
  await withDaoAgentFixture(async({a,sql,submitPrepared,token,crmKey,decisionKey,readCurrent,keys:rolesKeys,issueCrmProof})=>{
   await sql.exec(readFileSync(new URL('../migrations/006-work-intake.sql',import.meta.url),'utf8'));
+  await sql.exec(readFileSync(new URL('../migrations/007-work-device-admission.sql',import.meta.url),'utf8'));
   const run=await submitPrepared(a);
   // Only this disposable test attaches work metadata to an already-authorized
   // staged assignment. The signed intake itself never enrolls or binds a device.
