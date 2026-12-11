@@ -19,6 +19,31 @@ import {triggerAuthorized,receiveBriefing} from '../lib/news-trigger.mjs';
 import {createSsoClient,nodeRequest,nodeResponse,suppressSso} from '../shared/sso/client.mjs';
 import {rolesHealthResult} from '../lib/roles-health.mjs';
 import {accessSnapshot,projectAdministrator,canViewWorkflow,canExecute,canReadRun,canManageProject,ecosystemView,projectRoleViews,projectResource} from '../lib/access.mjs';
+
+function safeSourceUrl(run) {
+ const candidates=[run.sourceUrl,run.source?.sourceUrl,run.source?.briefingUrl,run.correction?.source];
+ for(const candidate of candidates){
+  if(typeof candidate!=='string'||candidate.length>2000)continue;
+  try{
+   const url=new URL(candidate);
+   if((url.protocol==='http:'||url.protocol==='https:')&&!url.username&&!url.password)return url.toString();
+  }catch{/* Source links are optional UI metadata. */}
+ }
+ return undefined;
+}
+
+function runUiMetadata(run,workflow,governedFields) {
+ const governed=governedFields??(run.workId!==undefined||run.phase4!==undefined||run.crmAssignmentId!==undefined||run.crmAssignmentDigest!==undefined);
+ const manualCompletion=!governed;
+ const canChangeManually=manualCompletion&&workflow?.kind!=='automated'&&workflow?.status==='active';
+ return {
+  manualCompletion,
+  ...(manualCompletion?{}:{manualCompletionReason:'Complete this step in the source app.'}),
+  canPause:canChangeManually&&run.status==='running',
+  canResume:canChangeManually&&run.status==='paused',
+  ...(safeSourceUrl(run)?{sourceUrl:safeSourceUrl(run)}:{})
+ };
+}
 import {sites,validProjectId} from '../lib/sites.mjs';
 import {workflowProposal} from '../lib/proposal.mjs';
 import {neon} from '@neondatabase/serverless';
@@ -224,17 +249,18 @@ export function createHandler({connect=()=>boundedSql(neon(process.env.DATABASE_
  async function readRuns() {
  const readable=items.filter(w=>canViewWorkflow(p,context,w)&&canReadRun(p,context,w)).map(w=>w.id);
  if(!readable.length)return [];
- const rows=await sql`SELECT id,workflow_id,(CASE WHEN document ? 'workId' THEN document-'acceptanceCriteria'-'sourceRef'-'evidence'-'workOwnerId'-'workProjectId'-'dependsOn'-'parentWorkId'-'workDeviceAdmission' ELSE document END)-'crmAssignmentId'-'crmAssignmentDigest'-'crmCompletionReceipt'-'phase4' AS document,revision,created_at FROM workflow_runs WHERE workflow_id=ANY(${readable}::text[]) ORDER BY created_at DESC LIMIT 100`;
+ const rows=await sql`SELECT id,workflow_id,(CASE WHEN document ? 'workId' THEN document-'acceptanceCriteria'-'sourceRef'-'evidence'-'workOwnerId'-'workProjectId'-'dependsOn'-'parentWorkId'-'workDeviceAdmission' ELSE document END)-'crmAssignmentId'-'crmAssignmentDigest'-'crmCompletionReceipt'-'phase4' AS document,(document ? 'workId' OR document ? 'phase4' OR document ? 'crmAssignmentId' OR document ? 'crmAssignmentDigest') AS governed_fields,revision,created_at FROM workflow_runs WHERE workflow_id=ANY(${readable}::text[]) ORDER BY created_at DESC LIMIT 100`;
  const ids=rows.map(r=>r.id);
  const jobs=deviceWorkerEnabled()&&ids.length?await sql`SELECT id,run_id,step_index,state,attempts,lease_until,evidence,evidence_hash,completed_at FROM workflow_device_jobs WHERE run_id=ANY(${ids}::uuid[]) ORDER BY step_index`:[];
  const noteReviews=crmNoteReviewEnabled(readCrmNoteApproval)&&ids.length
  ?await visibleCrmNoteReviews(sql,actor,rows.filter(r=>items.some(w=>w.id===r.workflow_id&&canExecute(p,context,w))).map(r=>r.id))
  :[];
  return rows.map(r=>{
- const {crmNoteReview,...document}=r.document;
- const noteReview=noteReviews.find(n=>n.run_id===r.id);
- return {...document,id:r.id,workflowId:r.workflow_id,revision:r.revision,createdAt:r.created_at,
- deviceReceipts:jobs.filter(j=>j.run_id===r.id),...(noteReview?{noteReview}: {})};
+  const {crmNoteReview,...document}=r.document;
+  const noteReview=noteReviews.find(n=>n.run_id===r.id);
+  const workflow=items.find(w=>w.id===r.workflow_id);
+  return {...document,...runUiMetadata(r.document,workflow,r.governed_fields),id:r.id,workflowId:r.workflow_id,revision:r.revision,createdAt:r.created_at,
+  deviceReceipts:jobs.filter(j=>j.run_id===r.id),...(noteReview?{noteReview}: {})};
  });
  }
  if(route==='workspace'&&req.method==='GET')return send(200,{me,...catalogue,runs:await readRuns()});

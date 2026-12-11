@@ -19,6 +19,9 @@
 .work-activity .work-summary .run-card, .work-activity .work-summary .card { margin:12px 0 0; padding:10px; box-shadow:none; }
 .work-activity .work-summary .steps { padding-left:0; }
 .work-activity .work-summary input { max-width:100%; }
+.work-activity .work-summary-links, .work-activity .run-links { display:flex; gap:12px; align-items:center; flex-wrap:wrap; margin-top:8px; font-size:10px; }
+.work-activity .run-links { margin-top:7px; }
+.work-activity .control-note .primary { margin-top:10px; }
 .work-activity .work-origin, .work-activity .work-lane-empty { font-size:13px; color:#4c6470; }
 .work-activity .work-board-list { display:grid; gap:12px; }
 @media(max-width:640px) { .work-activity .work-board { grid-template-columns:repeat(6,minmax(240px,85vw)); } }
