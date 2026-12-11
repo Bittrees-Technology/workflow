@@ -171,6 +171,12 @@ test('rejected, changed, revoked or expired reviews cannot dispatch a successor'
   const b=await f.complete(nodes[1]);await f.validate(nodes[1],b.envelope);
   assert.equal((await dispatchWorkflowSuccessors(tx,f.owner,nodes[1].runId)).state,'queued');
  });
+ await t.test('source-level extra prerequisites cannot masquerade as an any-one tree edge',async()=>{
+  const {nodes,review}=await f.chain();nodes[1].item.dependsOn=[nodes[0].item.workId,randomUUID()];
+  review.targets[0].packet=f.packet(f.event({},nodes[1].item));
+  await assert.rejects(reviewWorkflowGraph(tx,f.owner,review),{status:409});
+  assert.equal((await f.sql.query('SELECT count(*)::int AS n FROM workflow_trigger_graphs WHERE id=$1',[review.graph.id]))[0].n,0);
+ });
  await t.test('existing intake off and later rejection cannot release or execute children',async()=>{
   const {nodes,review}=await f.chain();await reviewWorkflowGraph(tx,f.owner,review);const done=await f.complete(nodes[0]);await f.validate(nodes[0],done.envelope);
   const flag=process.env.WORKFLOW_WORK_INTAKE_ENABLED;process.env.WORKFLOW_WORK_INTAKE_ENABLED='0';

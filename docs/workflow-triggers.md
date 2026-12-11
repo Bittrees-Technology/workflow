@@ -74,7 +74,9 @@ and fresh exact signed Roles decision on claim/renew/complete.
 
 `reviewWorkflowGraph` reuses `reviewedSuccessorGraphDigest` and
 `planReviewedSuccessors`. Limits remain 24 nodes, depth 4 and four children; joins,
-cycles, duplicate and unreachable nodes reject. The root is an existing governed
+cycles, duplicate and unreachable nodes reject. Source-level dependencies must
+be empty or name only the exact immediate predecessor; additional prerequisites
+hold until a reviewed all-prerequisites gate exists. The root is an existing governed
 Workflow UUID/revision with its exact reviewed owner/device admission. Its
 original run and operation are pinned. Graph review never comes from model output.
 
