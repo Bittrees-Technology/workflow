@@ -41,6 +41,30 @@ Source/work/project/revision fields must agree. High-risk work requires human
 review mode. Expired work denies. An accepted event is not a current grant or
 proof that a source task can still execute later.
 
+## Source-originated evidence references (v1.1)
+
+CRM remains the sole accepted issuer. Index, Agent and Research source events
+must first pass CRM's source intake and canonical outbox; their origins are not
+accepted directly by the Workflow trigger.
+
+`sourceRef` recognizes strict `task`, `index-correction`, `agent-task` and
+`research-contribution` variants from the shared v1.1 contract. Task references
+retain their revision and CRM project equality check. Source-specific project,
+publication and content-revision IDs remain evidence metadata, separate from the
+outer CRM project, required role and workflow revision. No URL is fetched.
+
+Unknown kinds may retain opaque JSON metadata. Every source reference is bounded
+to 16 KiB, eight nesting levels and 512 values, with at most 64 keys per object,
+128 items per array and 4,096 characters per string. Unknown kind names must be
+nonblank and at most 128 characters. Accessors, custom prototypes, cycles,
+non-JSON values, prototype-pollution keys, NUL and malformed Unicode are rejected
+without coercing signed fields. Known kinds cannot fall back to opaque storage
+when malformed. Known reference URLs must be credential-free HTTPS URLs of at
+most 2,048 characters. No metadata field grants authority or enables a device.
+All existing required work fields, source key/signature, issuer/audience,
+revision, criteria, role and expiry checks remain in force. Existing JSON storage
+is reused; migration 006 is unchanged and is not applied by this release.
+
 ## Atomic runs and role boundaries
 
 Migration `006-work-intake.sql` is explicit and additive. Apply it only in a
