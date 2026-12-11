@@ -64,6 +64,7 @@ test('reviewed schedules persist occurrences, failure budgets and exact replay',
   await assert.rejects(f.call(n,'renew',{...f.args(n),jobId:lease.job.id,leaseId:lease.job.leaseId}));
   await tickWorkflowTriggers(tx,f.owner);await tickWorkflowTriggers(tx,f.owner);
   assert.equal((await f.sql.query('SELECT count(*)::int AS n FROM workflow_trigger_escalations WHERE run_id=$1',[n.runId]))[0].n,1);
+  assert.equal((await workflowTriggerBoard(tx,f.owner)).escalations.find(e=>e.run_id===n.runId).reason,'deadline-exceeded');
   assert.equal((await f.sql.query('SELECT attempts FROM workflow_device_jobs WHERE run_id=$1',[n.runId]))[0].attempts,1);
  });
  await t.test('bounded host composes existing engine tick and requires fresh owner authentication for review',async()=>{
