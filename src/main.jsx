@@ -3,6 +3,7 @@ import Dialog from './Dialog.jsx';
 import RunBoard from './RunBoard.jsx';
 import OwnedWorkflows from './OwnedWorkflows.jsx';
 import DeviceConnection from './DeviceConnection.jsx';
+import {createHubStartIntents} from './hub-start-intents.mjs';
 import {startVisiblePolling} from '../lib/visible-polling.mjs';
 import {useSharedSignIn} from "../shared/sso/useSharedSignIn.jsx";
 import { LoginPanel, EmailSignIn, EthereumSignIn } from "./shared/login/LoginPanel.jsx";
@@ -165,7 +166,9 @@ function App(){
  const [deviceBusy,setDeviceBusy]=useState(false);
  const [sources,setSources]=useState([]),[items,setItems]=useState([]),[me,setMe]=useState(null),[runs,setRuns]=useState([]),[projectRoles,setProjectRoles]=useState([]),[loaded,setLoaded]=useState(false),[error,setError]=useState(''),[workspaceError,setWorkspaceError]=useState(''),[runsError,setRunsError]=useState(''),[actionError,setActionError]=useState(''),[lastLoadedAt,setLastLoadedAt]=useState(null),[notice,setNotice]=useState(''),[busy,setBusy]=useState(false),[section,setSection]=useState(new URLSearchParams(location.search).has('run')?'runs':'workflows'),[type,setType]=useState('all'),[role,setRole]=useState(new URLSearchParams(location.search).get('role')||''),[site,setSite]=useState(new URLSearchParams(location.search).get('site')||''),[query,setQuery]=useState(''),[status,setStatus]=useState('all'),[sort,setSort]=useState('name'),[selected,setSelected]=useState(null),[modal,setModal]=useState(null),[removeId,setRemoveId]=useState(null),[startTarget,setStartTarget]=useState(null);
 useSharedSignIn(me?.identity || null, loaded&&!authorityError);
- const walletChanged=useRef(false),workspaceRequest=useRef(0);
+ const walletChanged=useRef(false),workspaceRequest=useRef(0),hubStarts=useRef(null);
+ if(!hubStarts.current)hubStarts.current=createHubStartIntents();
+ function invalidateHubSession(){hubStarts.current.invalidate();workspaceRequest.current++;}
  const clearPrivate=()=>{setSources([]);setItems([]);setRuns([]);setProjectRoles([]);setSelected(null);};
  function clearActions(){
   setRemoveId(null);setStartTarget(null);setModal(current=>current==='authority'?current:null);
@@ -176,28 +179,30 @@ useSharedSignIn(me?.identity || null, loaded&&!authorityError);
  }
  const load=async()=>{
   // A slow poll must not restore controls after a newer authority response.
-  const request=++workspaceRequest.current;
+  const request=++workspaceRequest.current,acknowledged=hubStarts.current.acknowledged();
   try{
    const c=await api('workspace'),m=c.me;
    if(request!==workspaceRequest.current)return;
    setAuthorityError(null);setWorkspaceError('');setRunsError('');setLastLoadedAt(Date.now());
+   if(hubStarts.current.identify(m?.identity||null))setBusy(false);
    setMe(m);setLoaded(true);
    if(!m?.identity||lockReason(m)){clearPrivate();clearActions();return {m};}
    setItems(c.workflows);setSources(c.sources||[]);setProjectRoles(c.projectRoles||[]);setRuns(c.runs||[]);
+   hubStarts.current.refreshed(acknowledged);
    return {c,m};
   }catch(e){
    if(request!==workspaceRequest.current)return;
    setLoaded(true);
-   if(e.status===401){clearPrivate();clearActions();setAuthorityError(null);setMe({identity:null});setWorkspaceError('');}
+   if(e.status===401){invalidateHubSession();setBusy(false);clearPrivate();clearActions();setAuthorityError(null);setMe({identity:null});setWorkspaceError('');}
    else if(e.roles)authorityFailed(e.roles);
    else setWorkspaceError(e.message);
    throw e;
   }
  };
  useEffect(()=>startVisiblePolling(()=>{if(!walletChanged.current)return load().catch(()=>{});},{intervalMs:30000}),[]);
- useEffect(()=>{const handler=()=>{if(!me?.identity?.startsWith('0x'))return;walletChanged.current=true;workspaceRequest.current++;clearPrivate();clearActions();setAuthorityError(null);setMe({identity:null});api('auth/logout',{}).catch(()=>{});};window.ethereum?.on?.('accountsChanged',handler);return()=>window.ethereum?.removeListener?.('accountsChanged',handler);},[me?.identity]);
- async function run(fn,target='page'){if(busy)return;setBusy(true);setError('');setActionError('');if(target==='runs')setRunsError('');setNotice('');try{await fn();}catch(e){if(e.status===401){workspaceRequest.current++;clearPrivate();clearActions();setAuthorityError(null);setMe({identity:null});}else if(e.roles){authorityFailed(e.roles);if(e.path!=='workspace')await load().catch(()=>{});}else if(e.status===403||e.status===409){await load().catch(()=>{});}if(target==='drawer'||target==='modal')setActionError(e.message);else if(target==='runs')setRunsError(e.message);else if(target!=='workspace')setError(e.message);}finally{setBusy(false);}}
- async function signIn(){if(!window.ethereum)throw Error('Open this website in a browser with an Ethereum wallet installed.');const [address]=await window.ethereum.request({method:'eth_requestAccounts'});const c=await api('auth/nonce',{});const issuedAt=new Date();const message=createSiweMessage({address,chainId:1,domain:c.domain,uri:c.uri,nonce:c.nonce,version:'1',issuedAt,expirationTime:new Date(issuedAt.getTime()+300000),statement:'Sign in to Bittrees Workflows. Your permissions are decided by Bittrees Roles.'});const signature=await window.ethereum.request({method:'personal_sign',params:['0x'+Array.from(new TextEncoder().encode(message),b=>b.toString(16).padStart(2,'0')).join(''),address]});await api('auth/wallet',{message,signature});walletChanged.current=false;await load();setModal(null);setNotice('Wallet connected. Current Roles permissions loaded.');}
+ useEffect(()=>{const handler=()=>{if(!me?.identity?.startsWith('0x'))return;walletChanged.current=true;invalidateHubSession();setBusy(false);clearPrivate();clearActions();setAuthorityError(null);setMe({identity:null});api('auth/logout',{}).catch(()=>{});};window.ethereum?.on?.('accountsChanged',handler);return()=>window.ethereum?.removeListener?.('accountsChanged',handler);},[me?.identity]);
+ async function run(fn,target='page',isCurrent=()=>true){if(busy)return;setBusy(true);setError('');setActionError('');if(target==='runs')setRunsError('');setNotice('');try{await fn();}catch(e){if(!isCurrent())return;if(e.status===401){invalidateHubSession();setBusy(false);clearPrivate();clearActions();setAuthorityError(null);setMe({identity:null});}else if(e.roles){authorityFailed(e.roles);if(e.path!=='workspace')await load().catch(()=>{});}else if(e.status===403||e.status===409){await load().catch(()=>{});}if(target==='drawer'||target==='modal')setActionError(e.message);else if(target==='runs')setRunsError(e.message);else if(target!=='workspace')setError(e.message);}finally{if(isCurrent())setBusy(false);}}
+ async function signIn(){if(!window.ethereum)throw Error('Open this website in a browser with an Ethereum wallet installed.');invalidateHubSession();const [address]=await window.ethereum.request({method:'eth_requestAccounts'});const c=await api('auth/nonce',{});const issuedAt=new Date();const message=createSiweMessage({address,chainId:1,domain:c.domain,uri:c.uri,nonce:c.nonce,version:'1',issuedAt,expirationTime:new Date(issuedAt.getTime()+300000),statement:'Sign in to Bittrees Workflows. Your permissions are decided by Bittrees Roles.'});const signature=await window.ethereum.request({method:'personal_sign',params:['0x'+Array.from(new TextEncoder().encode(message),b=>b.toString(16).padStart(2,'0')).join(''),address]});await api('auth/wallet',{message,signature});walletChanged.current=false;await load();setModal(null);setNotice('Wallet connected. Current Roles permissions loaded.');}
  const manages=site=>Boolean(me?.admin||me?.managedProjects?.includes(site));
  function needAdmin(fn,site){if(!me?.identity){setModal('login');return;}if(!me.admin&&!me.managedProjects?.includes(site)){viewAuthority('manage');return;}run(fn,'drawer');}
  async function statusChange(w,next){await api('workflows/status',{workflowId:w.id,status:next,revision:w.revision});await load();if(next==='removed')setSelected(null);closeRemove();setNotice(next==='removed'?'Workflow removed from the registry. Its run history is retained.':w.control==='source'?(next==='paused'?'Hub listing paused.':'Hub listing resumed.')+' Source schedules are unchanged.':next==='paused'?'Workflow paused in hub.':'Workflow resumed in hub.');}
@@ -212,10 +217,26 @@ useSharedSignIn(me?.identity || null, loaded&&!authorityError);
  }
  function closeRemove(){setRemoveId(null);setActionError('');}
  function openWorkflow(id){setSelected(id);setActionError('');setError('');}
- async function beginWorkflow(w){
-  if(!w)return;
+ function beginWorkflow(w,target='drawer'){
+  if(!w||busy)return;
+  if(!me?.identity){setModal('login');return;}
+  if(!me.permissions.includes(w.id)){viewAuthority('execute');return;}
+  const report=message=>target==='runs'?setRunsError(message):setActionError(message);
+  if(w.adapter==='local-ai'&&!deviceConnection){report('Choose an approved local device in this workflow before starting.');return;}
+  let entry;
+  try{entry=hubStarts.current.acquire({identity:me.identity,workflowId:w.id,...(w.adapter==='local-ai'?{connectionId:deviceConnection}:{})});}
+  catch(e){report(e.message);return;}
+  const current=()=>hubStarts.current.current(entry);
   setModal(null);setStartTarget(null);
-  run(async()=>{const operationId=crypto.randomUUID();if(w.adapter==='local-ai'&&!deviceConnection)throw Error('Choose an approved local device.');const result=await api('runs/start',{workflowId:w.id,operationId,...(w.adapter==='local-ai'?{connectionId:deviceConnection}:{})});await load();setSelected(null);setSection('runs');setNotice(result.notice||'Run created. Follow its progress below.');},'drawer');
+  void run(async()=>{
+   const result=await hubStarts.current.send(entry,body=>api('runs/start',body));
+   if(!current())return;
+   const confirmation=result.notice||'Run created. Follow its progress below.';
+   setSelected(null);setSection('runs');setNotice(confirmation);
+   try{await load();}
+   catch{if(current())setNotice(confirmation+' The list could not refresh. Refresh to check progress.');return;}
+   if(current())setNotice(confirmation);
+  },target,current);
  }
  function requestStart(w){
   if(!me?.identity){setModal('login');return;}
@@ -228,16 +249,13 @@ useSharedSignIn(me?.identity || null, loaded&&!authorityError);
   if(!manages(w.site)){viewAuthority('manage');return;}
   run(()=>statusChange(w,'active'),'runs');
  }
- function runAgain(w){
-  if(!w)return;
-  run(async()=>{await api('runs/start',{workflowId:w.id,operationId:crypto.randomUUID()});await load();setSection('runs');setNotice('A new run was started. Follow its progress below.');},'runs');
- }
+ function runAgain(w){beginWorkflow(w,'runs');}
  async function emailRequest(email){return api('auth/email',{email});}
- async function emailVerify(challenge,code){await api('auth/verify-email',{challenge,code});walletChanged.current=false;await load();setModal(null);}
+ async function emailVerify(challenge,code){invalidateHubSession();await api('auth/verify-email',{challenge,code});walletChanged.current=false;await load();setModal(null);}
  if(!loaded)return <div className="login-page"><div className="login-card"><Workflow size={30}/><h1>Bittrees Workflows</h1><p>Checking your sign-in…</p></div></div>;
  const policy=authorityError||me;
  const locked=Boolean((authorityError||me?.identity)&&lockReason(policy));
- const signOut=()=>run(async()=>{await api('auth/logout',{});await load();closeModal();},'modal');
+ const signOut=()=>run(async()=>{invalidateHubSession();await api('auth/logout',{});await load();closeModal();},'modal');
  const authorityDialog=modal==='authority'&&<Dialog busy={busy} title="Workflow authority" close={closeModal}
    description={locked?undefined:authorityReasons[denial]||'Roles checks the current policy on each action. Workflow access requires an approved role.'}>
   <PolicyStatus policy={policy}/>
