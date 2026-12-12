@@ -4,6 +4,13 @@ import {startVisiblePolling} from '../lib/visible-polling.mjs';
 import {sites} from '../lib/sites.mjs';
 
 const empty={scopes:[],workflows:[],runs:[]};
+const operationKey=(path,body)=>{
+ if(path==='create')return JSON.stringify([path,body.scopeId,body.project,body.workflow]);
+ if(path==='status')return JSON.stringify([path,body.workflowId,body.status]);
+ if(path==='start')return JSON.stringify([path,body.workflowId]);
+ if(path==='update')return JSON.stringify([path,body.workflowId,body.runId,body.action,body.stepIndex,body.note]);
+ return JSON.stringify([path,body]);
+};
 async function request(path,body){
  const r=await fetch('/api/own/'+path,{cache:'no-store',method:body===undefined?'GET':'POST',headers:body===undefined?{}:{'Content-Type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)});
  const data=await r.json();if(!r.ok)throw Object.assign(Error(data.error||'Unable to load your workflow authority.'),{status:r.status});return data;
@@ -11,14 +18,16 @@ async function request(path,body){
 
 export default function OwnedWorkflows({identity}){
  const [project,setProject]=useState('workflow'),[projectInput,setProjectInput]=useState('workflow'),[data,setData]=useState(empty),[loaded,setLoaded]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState(''),[editing,setEditing]=useState(false),[notes,setNotes]=useState({});
- const generation=useRef(0),refresh=useRef(async()=>{}),pending=useRef(new Map()),writeBusy=useRef(false);
+ const generation=useRef(0),refresh=useRef(async()=>{}),pending=useRef(new Map()),retry=useRef(null),previousIdentity=useRef(identity),writeBusy=useRef(false);
  useEffect(()=>{
   const gen=++generation.current;let sequence=0;
-  setData(empty);setLoaded(false);setEditing(false);setNotes({});setError('');setNotice('');pending.current.clear();
+  const identityChanged=previousIdentity.current!==identity;previousIdentity.current=identity;
+  if(identityChanged){setData(empty);setLoaded(false);setEditing(false);setNotes({});pending.current.clear();}
+  setError('');setNotice('');retry.current=null;
   const load=async()=>{
    const seq=++sequence;
-   try{const next=await request('workspace?project='+encodeURIComponent(project));if(generation.current===gen&&seq===sequence){setData(next);setLoaded(true);setError('');}}
-   catch(e){if(generation.current===gen&&seq===sequence){setData(empty);setLoaded(true);setError(e.message);}throw e;}
+   try{const next=await request('workspace?project='+encodeURIComponent(project));if(generation.current===gen&&seq===sequence){setData(next);setLoaded(true);setError('');retry.current=null;}}
+   catch(e){if(generation.current===gen&&seq===sequence){setLoaded(true);if([401,403].includes(e.status)){setData(empty);setEditing(false);}setError(e.message);retry.current=()=>load().catch(()=>{});}throw e;}
   };
   refresh.current=load;
   const stop=startVisiblePolling(load,{intervalMs:30000,onError:()=>{}});
@@ -26,15 +35,24 @@ export default function OwnedWorkflows({identity}){
  },[identity,project]);
  async function act(path,body,onSuccess){
   if(writeBusy.current)return;
-  writeBusy.current=true;setBusy(true);setError('');setNotice('');const gen=generation.current;
-  const key=JSON.stringify([path,body]);let operationId=pending.current.get(key);if(!operationId){operationId=crypto.randomUUID();pending.current.set(key,operationId);}
+  writeBusy.current=true;setBusy(true);setError('');setNotice('');retry.current=null;const gen=generation.current;
+  const key=operationKey(path,body);let operationId=pending.current.get(key);if(!operationId){operationId=crypto.randomUUID();pending.current.set(key,operationId);}
   try{
-   const result=await request(path,{...body,operationId});pending.current.delete(key);
+   let result;
+   try{result=await request(path,{...body,operationId});}
+   catch(e){
+    if(generation.current===gen){
+     if(e.status===409){await refresh.current().catch(()=>{});if(generation.current===gen){setError('This workflow changed elsewhere. The latest revision is loaded; retry the action.');retry.current=()=>refresh.current().catch(()=>{});}}
+     else{setError(e.message);if(e.status===503)retry.current=()=>act(path,body,onSuccess);else if([401,403].includes(e.status)){setData(empty);setEditing(false);pending.current.delete(key);}}
+    }
+    return;
+   }
+   pending.current.delete(key);
    if(generation.current!==gen)return;
-   await refresh.current();if(generation.current!==gen)return;
+   try{await refresh.current();}catch(e){if(generation.current===gen){setError(e.message);retry.current=()=>refresh.current().catch(()=>{});}return;}
+   if(generation.current!==gen)return;
    setNotice(result.notice||'Saved. Your current Roles authority was checked.');onSuccess?.();
-  }catch(e){if(generation.current===gen){setError(e.message);if([401,403,503].includes(e.status)){setData(empty);setEditing(false);}}}
-  finally{writeBusy.current=false;setBusy(false);}
+  }finally{writeBusy.current=false;setBusy(false);}
  }
  const scopes=data.scopes||[];
  return <section className="owned-workspace" aria-label="My scoped workflows">
@@ -44,11 +62,11 @@ export default function OwnedWorkflows({identity}){
    <button disabled={busy} type="submit">Check my roles</button>
   </form>
   <p className="help">Build workflows using your current role in the selected project. Only you can view or change these workflows and their run history. Source apps keep their own permissions and approvals.</p>
-  {error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
+  {error&&<p role="alert">{error}{retry.current&&<button type="button" onClick={()=>retry.current?.()}>Retry</button>}</p>}{notice&&<p role="status">{notice}</p>}
   {!loaded?<p role="status">Checking your roles…</p>:data.reason==='policy-pending'?<div className="control-note"><h2>Personal workflows await activation</h2><p>The Roles policy for building workflows under your own role needs controller approval. Your existing project access is unchanged.</p><a href="https://roles.bittrees.org/authority">Open Roles authority</a></div>:data.reason==='source-unavailable'?<div className="control-note" role="status"><h2>Role verification is temporarily unavailable</h2><p>Your project's current permissions could not be checked. Check your roles again before building or running a workflow.</p></div>:scopes.length===0&&!error?<div className="empty"><h2>No verified role for building workflows</h2><p>Roles did not confirm a workflow-building scope for this project. App-local roles may still need to be connected. Your existing app access is unchanged.</p><a href="https://roles.bittrees.org/role-inventory">View Roles</a></div>:null}
   {scopes.length>0&&<>
    <button className="primary" disabled={busy} onClick={()=>setEditing(!editing)}>{editing?'Close builder':'Build a workflow'}</button>
-   {editing&&<OwnedBuilder key={project} scopes={scopes} busy={busy} submit={body=>act('create',body,()=>setEditing(false))}/>}
+   {editing&&<OwnedBuilder scopes={scopes} busy={busy} submit={body=>act('create',body,()=>setEditing(false))}/>}
    <div className="run-list">{data.workflows.map(w=><article className="run-card" key={w.id}>
     <div className="run-heading"><div><h2>{w.name}</h2><p>{w.site} · {w.roles.join(', ')} · {w.kind==='automated'?'Automated':'Human managed'}</p></div><span className="badge">{w.status}</span></div>
     <p>{w.description}</p><ol className="steps">{w.steps.map((s,i)=><li key={i}><span className="step-number">{i+1}</span><div><h3>{s.title}</h3><p>{s.description}</p><small>{s.role}</small></div></li>)}</ol>
@@ -74,6 +92,7 @@ export default function OwnedWorkflows({identity}){
 
 function OwnedBuilder({scopes,busy,submit}){
  const [scopeId,setScopeId]=useState(scopes[0]?.id||''),[name,setName]=useState(''),[description,setDescription]=useState(''),[kind,setKind]=useState('human'),[steps,setSteps]=useState([{title:'',description:''}]);
+ useEffect(()=>{if(!scopes.some(scope=>scope.id===scopeId))setScopeId(scopes[0]?.id||'');},[scopes,scopeId]);
  const scope=scopes.find(s=>s.id===scopeId),label=scope?.name.trim().slice(0,60)||'';
  const scopeLabel=s=>{
   const peers=scopes.filter(other=>other.name===s.name);

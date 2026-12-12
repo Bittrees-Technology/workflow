@@ -46,6 +46,16 @@ test('next refresh returns current job state rather than caching previous receip
  assert.equal((await call(project,'workspace')).data.runs.find(r=>r.workflowId==='crm-owner-only').status,'completed');
 });
 
+test('run projection exposes bounded action metadata without governed fields',async()=>{
+ const id=randomUUID(),crmId=randomUUID();
+ await db.query('INSERT INTO workflow_runs(id,workflow_id,actor,operation_id,document) VALUES($1,$2,$3,$4,$5),($6,$2,$3,$7,$8)',[id,'crm-owner-only',wallet,randomUUID(),{status:'running',name:'Governed source work',kind:'human',workId:randomUUID(),acceptanceCriteria:[{statement:'private'}],sourceRef:{id:randomUUID()},steps:[{title:'Source step',status:'pending',mode:'human'}]},crmId,randomUUID(),{status:'running',name:'CRM assigned work',kind:'human',crmAssignmentId:randomUUID(),crmAssignmentDigest:'a'.repeat(64),steps:[{title:'CRM step',status:'pending',mode:'human'}]}]);
+ try{
+  const runs=(await call(project,'workspace')).data.runs,run=runs.find(item=>item.id===id),crmRun=runs.find(item=>item.id===crmId);
+  assert.equal(run.manualCompletion,false);assert.equal(run.manualCompletionReason,'Complete this step in the source app.');assert.equal(run.canPause,false);assert.equal(run.canResume,false);assert.equal('acceptanceCriteria' in run,false);assert.equal('sourceRef' in run,false);
+  assert.equal(crmRun.manualCompletion,false);assert.equal('crmAssignmentDigest' in crmRun,false);assert.equal('crmAssignmentId' in crmRun,false);
+ }finally{await db.query('DELETE FROM workflow_runs WHERE id=ANY($1::uuid[])',[[id,crmId]]);}
+});
+
 test('unavailable sources never return a cached private workspace',async()=>{
  assert.equal((await call(project,'workspace')).status,200);
  sourceFailure=true;const r=await call(project,'workspace');assert.equal(r.status,503);assert.equal(r.data.workflows,undefined);sourceFailure=false;
