@@ -1,6 +1,6 @@
 import {readFileSync,statSync} from 'node:fs';
 import {Pool,neonConfig} from '@neondatabase/serverless';
-import {accessSnapshot} from '../lib/access.mjs';
+import {accessSnapshot} from '../lib/workflow-authority.mjs';
 import {workflowTriggersEnabled,reviewWorkflowSchedule,reviewWorkflowGraph,controlWorkflowTrigger,workflowTriggerBoard} from '../lib/workflow-triggers.mjs';
 import {triggerSql,triggerTransactions,triggerOperator,createWorkflowTriggerHost} from '../lib/workflow-trigger-host.mjs';
 

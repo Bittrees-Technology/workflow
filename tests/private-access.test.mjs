@@ -26,7 +26,16 @@ test('project administration cannot create workflows in another project',async()
 test('guessed hidden workflow identifiers do not disclose definitions or step data',async()=>{for(const id of [defs[0].id,defs[2].id,'does-not-exist']){const r=await call(member,'runs/start',{workflowId:id,operationId:randomUUID()});assert.equal(r.status,404);assert.deepEqual(r.data,{error:'Workflow not found.'});}});
 test('verified email-wallet links share eligible role visibility, without weakening wallet-required grants',async()=>{assert.deepEqual(ids(await call(linked,'catalogue')),['crm-research-only']);assert.equal((await call(adminEmail,'me')).data.admin,false);assert.deepEqual(ids(await call(adminEmail,'catalogue')),[]);});
 test('signed-in identities with no approved role see no workflows or project roles',async()=>{const r=await call(unrelated,'catalogue');assert.deepEqual(r.data.workflows,[]);assert.deepEqual(r.data.projectRoles,[]);assert.equal((await call(unrelated,'runs')).status,403);});
-test('removing a grant, expiring policy and suspending a linked identity remove visibility on the next request',async()=>{for(const change of [p=>p.grants=p.grants.filter(g=>g.id!=='member'),p=>p.expiresAt='2020-01-01T00:00:00Z',p=>p.suspensions=[{principal:member,scope:'workflow'}]]){const p=structuredClone(policy);change(p);await db.query('UPDATE roles_authority_policies SET document=$1',[p]);assert.deepEqual(ids(await call(linked,'catalogue')),[]);}await db.query('UPDATE roles_authority_policies SET document=$1',[policy]);});
+test('removing a grant and suspending a linked identity remove visibility on the next request',async()=>{for(const change of [p=>p.grants=p.grants.filter(g=>g.id!=='member'),p=>p.suspensions=[{principal:member,scope:'workflow'}]]){const p=structuredClone(policy);change(p);await db.query('UPDATE roles_authority_policies SET document=$1',[p]);assert.deepEqual(ids(await call(linked,'catalogue')),[]);}await db.query('UPDATE roles_authority_policies SET document=$1',[policy]);});
+test('expired policy denies a linked identity before returning a catalogue',async()=>{
+ await db.query('UPDATE roles_authority_policies SET document=$1',[{...policy,expiresAt:'2020-01-01T00:00:00Z'}]);
+ try{
+  const {status,data}=await call(linked,'catalogue');
+  assert.equal(status,503);
+  assert.equal(data.workflows,undefined);
+  assert.equal(data.roles.workflowAuthorityActive,false);
+ }finally{await db.query('UPDATE roles_authority_policies SET document=$1',[policy]);}
+});
 test('a role merely named partner cannot grant ecosystem visibility',()=>{const p=structuredClone(policy);p.roles.find(r=>r.id==='bittrees.partner').actions=['unrelated.read'];assert.equal(canViewWorkflow(p,identityContext(partner),defs[0]),false);});
 test('unknown email requests stay generic and never send a code',async()=>{deliveries=[];const r=await call(null,'auth/email',{email:'unknown@example.org'});assert.equal(r.status,200);assert.equal(deliveries.length,0);assert.ok(!JSON.stringify(r.data).includes('not registered'));});
 let challenge,emailCookie,emailCode;

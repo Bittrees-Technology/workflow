@@ -15,7 +15,7 @@ for(const w of defs)await db.query('INSERT INTO workflow_runs(id,workflow_id,act
 
 let sourceReads=0,sourceFailure=false,administrationProof=null;
 const handler=createHandler({connect:()=>sql,readAdministration:async()=>administrationProof,sources:async()=>{sourceReads++;if(sourceFailure)throw Error("Source unavailable");return {workflows:[],sources:[]};}});
-async function call(identity,path,method='GET'){let status,data;const res={setHeader(){},status(n){status=n;return this;},json(v){data=v;}};await handler({url:'/api/'+path,method,body:{},headers:{origin:'https://workflow.bittrees.org',cookie:identity?'__Host-workflow='+identity:''}},res);return {status,data};}
+async function call(identity,path,method='GET',body={},handle=handler){let status,data;const res={setHeader(){},status(n){status=n;return this;},json(v){data=v;}};await handle({url:'/api/'+path,method,body,headers:{origin:'https://workflow.bittrees.org',cookie:identity?'__Host-workflow='+identity:''}},res);return {status,data};}
 test('combined and legacy refreshes each read sources once and match permitted responses',async()=>{
  sourceReads=0;
  const me=await call(project,'me'),catalogue=await call(project,'catalogue'),runs=await call(project,'runs');
@@ -75,4 +75,64 @@ test('registry role reviewer sees scoped role metadata and no private workflows 
   assert.equal((await call(unrelated,'authority/proposal','POST')).status,403);
   administrationProof={...administrationProof,actions:[]};assert.deepEqual((await call(unrelated,'workspace')).data.projectRoles,[]);
  }finally{administrationProof=null;}
+});
+
+const activeRoles={
+ authority:'https://roles.bittrees.org',policyActive:true,workflowAuthorityActive:true,
+ consumerEnforcement:'required-at-execution',liveExecution:'not-verified'
+};
+const unavailable={status:503,data:{error:'Roles authority unavailable.',roles:{...activeRoles,policyActive:false,workflowAuthorityActive:false}}};
+
+test('signed-in Roles status reports policy and scope independently of grants or live acceptance',async()=>{
+ for(const identity of [wallet,unrelated]){
+  const {status,data}=await call(identity,'me');
+  assert.equal(status,200);
+  assert.deepEqual(data.roles,activeRoles);
+  for(const key of ['authority','policyActive','workflowAuthorityActive'])assert.equal(data[key],data.roles[key]);
+  assert.deepEqual((await call(identity,'workspace')).data.me.roles,activeRoles);
+ }
+ const observed={...policy,scopes:[{id:'workflow',mode:'observation-only'}]};
+ await db.query('UPDATE roles_authority_policies SET document=$1',[observed]);
+ try{
+  const {data}=await call(wallet,'me');
+  assert.deepEqual(data.roles,{...activeRoles,workflowAuthorityActive:false});
+  assert.equal(data.admin,false);
+  assert.deepEqual(data.permissions,[]);
+  const workspace=await call(wallet,'workspace');
+  assert.deepEqual(workspace.data.me.roles,data.roles);
+  assert.deepEqual(workspace.data.workflows,[]);
+  assert.deepEqual(workspace.data.runs,[]);
+  assert.equal((await call(wallet,'runs/start','POST',{workflowId:defs[0].id,operationId:randomUUID()})).status,503);
+ }finally{await db.query('UPDATE roles_authority_policies SET document=$1',[policy]);}
+});
+
+test('missing or stale policy blocks a previously authorized administrator before source reads or execution',async()=>{
+ assert.equal((await call(wallet,'me')).data.admin,true);
+ const before=sourceReads;
+ try{
+  for(const expiresAt of ['2020-01-01T00:00:00Z','invalid',null]){
+   if(expiresAt)await db.query('UPDATE roles_authority_policies SET document=$1',[{...policy,expiresAt}]);
+   else await db.exec("UPDATE roles_authority_head SET digest='missing'");
+   for(const route of ['me','workspace','catalogue','runs','runs/start']){
+    assert.deepEqual(await call(wallet,route,route==='runs/start'?'POST':'GET',{workflowId:defs[0].id,operationId:randomUUID()}),unavailable);
+   }
+  }
+  assert.equal(sourceReads,before);
+ }finally{
+  await db.query('UPDATE roles_authority_policies SET document=$1',[policy]);
+  await db.exec("UPDATE roles_authority_head SET digest='p1'");
+ }
+});
+
+test('Roles outages return only a bounded 503 despite a valid local Admin grant',async()=>{
+ const operationId=randomUUID(),body={workflowId:defs[0].id,operationId};
+ const outage=async()=>{throw Object.assign(Error('private provider details'),{status:401});};
+ const readPolicy=(parts,...args)=>parts.join('?').includes('roles_workflow_policy()')?outage():sql(parts,...args);
+ for(const [workflowSql,authoritySql] of [[sql,outage],[readPolicy,sql]]){
+  const failed=createHandler({connect:()=>workflowSql,connectAuthority:()=>authoritySql,reportFailure:()=>{},
+   readAdministration:async()=>null,sources:outage});
+  assert.deepEqual(await call(wallet,'workspace','GET',{},failed),unavailable);
+  assert.deepEqual(await call(wallet,'runs/start','POST',body,failed),unavailable);
+ }
+ assert.deepEqual(await sql`SELECT id FROM workflow_runs WHERE operation_id=${operationId}`,[]);
 });

@@ -1,3 +1,5 @@
+import {workflowRoleDefinitions} from '../lib/role-definitions.mjs';
+import {canViewWorkflow,canExecute} from '../lib/access.mjs';
 import test from 'node:test';import assert from 'node:assert/strict';import {decision,admin,advance,definition} from '../lib/model.mjs';
 const wallet='0x'+'a'.repeat(40),now=Date.now();
 const policy=()=>({expiresAt:new Date(now+600000).toISOString(),scopes:[{id:'workflow',mode:'roles-authoritative'}],roles:[{id:'workflow.administrator',scope:'workflow',actions:['workflow.manage'],authentication:'wallet'}],grants:[{principal:wallet,role:'workflow.administrator',resources:['registry'],expiresAt:new Date(now+500000).toISOString()}],suspensions:[]});
@@ -18,4 +20,19 @@ test('policy review preserves grants, revocations and scope definitions without 
  assert.equal(admin(proposal,wallet),false);assert.notEqual(proposal,existing);
  assert.throws(()=>workflowProposal({revision:5,digest:'b'.repeat(64),document:{...existing,expiresAt:new Date(now-1).toISOString()}},now),/Expired policy/);
  assert.throws(()=>workflowProposal({revision:0},now),/Current approved/);
+});
+
+test('RMA-20 Workflow Admin currently has manage, execute and read, including execution through registry management',()=>{
+ const role=workflowRoleDefinitions([]).find(r=>r.id==='workflow.administrator');
+ assert.deepEqual(role.actions,['workflow.manage','workflow.execute','workflow.read']);
+ assert.equal(role.authentication,'wallet');
+ const workflow={id:'review',site:'crm'};
+ // Current behavior only. Separating execution from management is a P1 policy decision.
+ for(const definition of [role,{...role,actions:['workflow.manage']}]){
+  const p={...policy(),roles:[definition]};
+  assert.equal(admin(p,wallet),true);
+  assert.equal(canViewWorkflow(p,wallet,workflow),true);
+  assert.equal(canExecute(p,wallet,workflow),true);
+  assert.equal(canExecute(p,wallet,{...workflow,sourceSync:true}),false);
+ }
 });
