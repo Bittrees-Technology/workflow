@@ -36,3 +36,15 @@ test('RMA-20 Workflow Admin currently has manage, execute and read, including ex
   assert.equal(canExecute(p,wallet,{...workflow,sourceSync:true}),false);
  }
 });
+
+test('registry controls and adapter limits match the builder',()=>{
+ const step={title:'Draft',description:'Draft text',role:'Operations',mode:'automated'};
+ const w={name:'Process',description:'Process text',site:'crm',roles:['Operations'],control:'hub',kind:'automated',adapter:'local-ai',steps:Array(30).fill(step)};
+ assert.ok(definition.safeParse(w).success);
+ assert.ok(!definition.safeParse({...w,steps:[...w.steps,step]}).success);
+ assert.deepEqual(definition.safeParse({...w,adapter:'roles-health'}).error.issues[0].path,['steps']);
+ assert.ok(definition.safeParse({...w,adapter:'roles-health',steps:[step]}).success);
+ assert.ok(!definition.safeParse({...w,control:'source'}).success);
+ assert.ok(definition.safeParse({...w,control:'source',adapter:undefined,steps:[step,{...step,mode:'human'}]}).success);
+ assert.ok(!definition.safeParse({...w,kind:'human',steps:[{...step,mode:'human'}]}).success);
+});

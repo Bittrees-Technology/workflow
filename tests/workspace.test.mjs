@@ -4,7 +4,7 @@ const db=new PGlite();await db.exec(`CREATE TABLE roles_identity_links(identity 
 const sql=async(parts,...values)=>{let q=parts[0];values.forEach((v,i)=>q+='$'+(i+1)+parts[i+1]);return (await db.query(q,values)).rows;};sql.query=async(q,values)=>(await db.query(q,values)).rows;
 const hash=v=>createHash('sha256').update(v).digest('hex'),wallet='0x'+'a'.repeat(40),member='0x'+'b'.repeat(40),unrelated='0x'+'c'.repeat(40),profile=randomUUID(),adminProfile=randomUUID(),partner='0x'+'d'.repeat(40),project='project-admin@example.org',linked='member@example.org',adminEmail='admin@example.org';
 const role=(id,actions,authentication='verified-identity')=>({id,scope:'workflow',actions,authentication});const grant=(id,principal,role,resources)=>({id,principal,role,resources,expiresAt:new Date(Date.now()+500000).toISOString()});
-const policy={expiresAt:new Date(Date.now()+600000).toISOString(),scopes:[{id:'workflow',mode:'roles-authoritative'}],roles:[role('workflow.administrator',['workflow.manage'],'wallet'),role('bittrees.partner',['workflow.ecosystem.read','workflow.roles.read']),role('workflow.project.crm.administrator',['workflow.project.read','workflow.project.manage','workflow.roles.read']),role('workflow.role.crm.researcher',['workflow.role.read'])],grants:[grant('admin',wallet,'workflow.administrator',['registry']),grant('partner',partner,'bittrees.partner',['ecosystem']),grant('project',project,'workflow.project.crm.administrator',['project:crm']),grant('member',member,'workflow.role.crm.researcher',[roleResource('crm','Researcher')])],suspensions:[]};
+const policy={revision:1,expiresAt:new Date(Date.now()+600000).toISOString(),scopes:[{id:'workflow',mode:'roles-authoritative'}],roles:[role('workflow.administrator',['workflow.manage'],'wallet'),role('bittrees.partner',['workflow.ecosystem.read','workflow.roles.read']),role('workflow.project.crm.administrator',['workflow.project.read','workflow.project.manage','workflow.roles.read']),role('workflow.role.crm.researcher',['workflow.role.read'])],grants:[grant('admin',wallet,'workflow.administrator',['registry']),grant('partner',partner,'bittrees.partner',['ecosystem']),grant('project',project,'workflow.project.crm.administrator',['project:crm']),grant('member',member,'workflow.role.crm.researcher',[roleResource('crm','Researcher')])],suspensions:[]};
 await db.query("INSERT INTO roles_bgov_balances VALUES($1,420,100,$2,now(),now()+interval '30 seconds')",[partner,'0x'+'1'.repeat(64)]);
 await db.query('INSERT INTO roles_authority_policies VALUES($1,$2)',['p1',policy]);await db.exec("INSERT INTO roles_authority_head VALUES(true,1,'p1')");
 for(const [identity,profileId] of [[member,profile],[linked,profile],[wallet,adminProfile],[adminEmail,adminProfile]])await db.query('INSERT INTO roles_identity_links VALUES($1,$2)',[identity,profileId]);
@@ -88,17 +88,18 @@ test('registry role reviewer sees scoped role metadata and no private workflows 
 });
 
 const activeRoles={
- authority:'https://roles.bittrees.org',policyActive:true,workflowAuthorityActive:true,
+ authority:'https://roles.bittrees.org',controllerUrl:'https://tld.bittrees.org',policyActive:true,workflowAuthorityActive:true,
+ policyRevision:1,policyExpiresAt:policy.expiresAt,policyExpired:false,workflowSuspended:false,
  consumerEnforcement:'required-at-execution',liveExecution:'not-verified'
 };
-const unavailable={status:503,data:{error:'Roles authority unavailable.',roles:{...activeRoles,policyActive:false,workflowAuthorityActive:false}}};
+const unavailable={status:503,data:{error:'Roles authority unavailable.',roles:{...activeRoles,policyActive:false,workflowAuthorityActive:false,policyRevision:null,policyExpiresAt:null,policyExpired:null,workflowSuspended:null}}};
 
 test('signed-in Roles status reports policy and scope independently of grants or live acceptance',async()=>{
  for(const identity of [wallet,unrelated]){
   const {status,data}=await call(identity,'me');
   assert.equal(status,200);
   assert.deepEqual(data.roles,activeRoles);
-  for(const key of ['authority','policyActive','workflowAuthorityActive'])assert.equal(data[key],data.roles[key]);
+  for(const key of ['authority','controllerUrl','policyActive','workflowAuthorityActive','policyRevision','policyExpiresAt','policyExpired','workflowSuspended'])assert.equal(data[key],data.roles[key]);
   assert.deepEqual((await call(identity,'workspace')).data.me.roles,activeRoles);
  }
  const observed={...policy,scopes:[{id:'workflow',mode:'observation-only'}]};
@@ -124,7 +125,15 @@ test('missing or stale policy blocks a previously authorized administrator befor
    if(expiresAt)await db.query('UPDATE roles_authority_policies SET document=$1',[{...policy,expiresAt}]);
    else await db.exec("UPDATE roles_authority_head SET digest='missing'");
    for(const route of ['me','workspace','catalogue','runs','runs/start']){
-    assert.deepEqual(await call(wallet,route,route==='runs/start'?'POST':'GET',{workflowId:defs[0].id,operationId:randomUUID()}),unavailable);
+    const expected=structuredClone(unavailable);
+    if(expiresAt&&['me','workspace'].includes(route)){
+     expected.data.roles.policyRevision=1;
+     if(expiresAt!=='invalid'){
+      expected.data.roles.policyExpiresAt='2020-01-01T00:00:00.000Z';
+      expected.data.roles.policyExpired=true;
+     }
+    }
+    assert.deepEqual(await call(wallet,route,route==='runs/start'?'POST':'GET',{workflowId:defs[0].id,operationId:randomUUID()}),expected);
    }
   }
   assert.equal(sourceReads,before);
@@ -145,4 +154,80 @@ test('Roles outages return only a bounded 503 despite a valid local Admin grant'
   assert.deepEqual(await call(wallet,'runs/start','POST',body,failed),unavailable);
  }
  assert.deepEqual(await sql`SELECT id FROM workflow_runs WHERE operation_id=${operationId}`,[]);
+});
+
+test('workflow suspension follows linked subjects without exposing principals or unrelated suspensions',async()=>{
+ const suspensions=[{principal:member,scope:'workflow'},{principal:wallet,scope:'other'}];
+ await db.query('UPDATE roles_authority_policies SET document=$1',[{...policy,suspensions}]);
+ try{
+  const {data}=await call(linked,'workspace');
+  assert.deepEqual(data.me.roles,{...activeRoles,workflowSuspended:true});
+  assert.equal(data.me.workflowSuspended,true);
+  assert.deepEqual(data.workflows,[]);
+  assert.ok(!JSON.stringify(data).includes(member));
+  assert.equal((await call(wallet,'me')).data.workflowSuspended,false);
+  assert.equal((await call(unrelated,'me')).data.workflowSuspended,false);
+ }finally{await db.query('UPDATE roles_authority_policies SET document=$1',[policy]);}
+});
+
+test('registry validation identifies invalid fields and step positions',async()=>{
+ const {id,...workflow}=defs[0];
+ workflow.name=' ';
+ workflow.steps=[{...workflow.steps[0],description:' '},{...workflow.steps[0],mode:'automated'}];
+ const r=await call(wallet,'workflows/create','POST',{workflow});
+ assert.equal(r.status,400);
+ assert.deepEqual(r.data.issues.map(i=>i.path),[['name'],['steps',0,'description'],['steps',1,'mode']]);
+ assert.ok(r.data.issues.every(i=>i.message&&!('input' in i)));
+});
+
+test('a lost device grant response recovers the exact owner row without granting twice',async t=>{
+ const {approveDevice}=await import('../src/device-approval.mjs');
+ const env={WORKFLOW_DEVICE_WORKER_ENABLED:'1',WORKFLOW_MCP_DEVICE_TOKEN:'x'.repeat(40),ROLES_MCP_DECISION_PUBLIC_KEY:'synthetic'};
+ for(const [key,value] of Object.entries(env)){
+  const old=process.env[key];process.env[key]=value;
+  t.after(()=>{if(old===undefined)delete process.env[key];else process.env[key]=old;});
+ }
+ const workflowId='synthetic-device',scope={label:'Reviewed Mac',principal:'agent:'+randomUUID(),tenant:'example',workspace:'team',workflowId};
+ await sql`INSERT INTO workflow_definitions(id,document) VALUES(${workflowId},'{"adapter":"local-ai"}'::jsonb)`;
+ const grant={...scope,id:randomUUID(),confirmed:true,expiresAt:null};
+ await sql`UPDATE workflow_sessions SET authenticated_at=now()-interval '11 minutes' WHERE identity=${wallet}`;
+ assert.equal((await call(wallet,'devices/grant','POST',grant)).status,403);
+ await sql`UPDATE workflow_sessions SET authenticated_at=now() WHERE identity=ANY(${[wallet,unrelated]}::text[])`;
+ assert.equal((await call(unrelated,'devices/grant','POST',grant)).status,403);
+ assert.equal((await call(wallet,'devices/grant','POST',{...grant,principal:'agent:'+'-'.repeat(36)})).status,400);
+ let writes=0,reads=0,body;
+ async function api(path,b){
+  const r=await call(wallet,path,b?'POST':'GET',b);
+  assert.equal(r.status,200);
+  if(b){body=b;writes++;throw Error('Connection interrupted after commit');}
+  reads++;assert.equal(path,'devices?id='+body.id);
+  if(reads===1)throw Error('Read interrupted');
+  return JSON.parse(JSON.stringify(r.data));
+ }
+ await assert.rejects(approveDevice(api,wallet,scope,'900'),/Read interrupted/);
+ const saved=await approveDevice(api,wallet,scope,'900');
+ assert.equal(writes,1);assert.equal(reads,2);assert.equal(saved.id,body.id);
+ assert.equal(saved.tenant,scope.tenant);assert.equal(saved.workspace,scope.workspace);
+ assert.deepEqual((await call(unrelated,'devices?id='+saved.id)).data.devices,[]);
+ assert.equal((await call(wallet,'devices?id=invalid')).status,400);
+ assert.equal((await call(wallet,'devices/grant','POST',body)).status,403);
+ assert.equal((await call(wallet,'devices')).data.devices.length,1);
+ assert.equal((await call(wallet,'devices/revoke','POST',{id:saved.id,confirmed:true})).status,200);
+ assert.ok((await call(wallet,'devices?id='+saved.id)).data.devices[0].revoked_at);
+});
+
+test('retry keeps the reviewed expiry and ID, and mismatched scope cannot be selected',async()=>{
+ const {approveDevice}=await import('../src/device-approval.mjs');
+ const scope={label:'Mac',principal:'agent:'+randomUUID(),tenant:'example',workspace:'team',workflowId:'workflow'};
+ const writes=[];
+ async function api(path,body){
+  if(!body)return {enabled:true,devices:[]};
+  writes.push(body);
+  if(writes.length===1)throw Error('Offline');
+  return {...scope,id:body.id,workflow_id:scope.workflowId,expires_at:body.expiresAt,workspace:'different'};
+ }
+ await assert.rejects(approveDevice(api,wallet,scope,'3600'),/could not be verified/);
+ await assert.rejects(approveDevice(api,wallet,scope,'3600'),/does not match/);
+ assert.equal(writes.length,2);
+ assert.deepEqual(writes[1],writes[0]);
 });

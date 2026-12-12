@@ -32,3 +32,10 @@ test('personal workflows and receipts never enter legacy catalogue or administra
  assert.equal((await call(admin,'runs')).status,403);
 });
 test.after(()=>db.close());
+test('scope discovery returns only approved project names without workflow or run details',async()=>{
+ const discovery='own/workspace?project=crm&scopesOnly=1';
+ assert.equal((await call(null,discovery)).status,401);
+ const r=await call(owner,discovery);
+ assert.equal(r.status,200);assert.deepEqual(r.data.projects,['crm']);
+ assert.ok(!r.data.workflows&&!r.data.runs&&!r.data.scopes);
+});
