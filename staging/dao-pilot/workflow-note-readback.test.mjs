@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { createHandler, createPrivateNoteHost } from '../../api/index.mjs';
 import { approveCrmNote, crmNoteReviewEnabled } from '../../lib/crm-note-review.mjs';
-import { accessSnapshot } from '../../lib/access.mjs';
+import { accessSnapshot } from '../../lib/workflow-authority.mjs';
 import { canonical, DECISION_ENDPOINT, decisionMessage } from '../../lib/device-roles-proof.mjs';
 import { withDaoIntakeFixture } from '../../tests/fixtures/dao-pilot-intake.mjs';
 import { connectReadbackAdapters } from './workflow-note-readback-adapters.fixture.mjs';
