@@ -1,7 +1,11 @@
 import React,{useEffect,useState} from 'react';
-export default function DeviceConnection({api,workflow,onSelect}){
+export default function DeviceConnection({api,workflow,onSelect,onBusyChange}){
  const [enabled,setEnabled]=useState(false);
  const [devices,setDevices]=useState([]),[principal,setPrincipal]=useState(''),[label,setLabel]=useState('My Mac'),[tenant,setTenant]=useState(''),[workspace,setWorkspace]=useState(''),[duration,setDuration]=useState('900'),[reviewedFor,setReviewedFor]=useState(null),[busy,setBusy]=useState(false),[error,setError]=useState('');
+ useEffect(()=>{
+  onBusyChange(busy);
+  return ()=>onBusyChange(false);
+ },[busy,onBusyChange]);
  const reviewScope=JSON.stringify([workflow.id,principal,label,tenant,workspace,duration]),reviewed=reviewedFor===reviewScope;
  const setReviewed=value=>setReviewedFor(value?reviewScope:null);
  async function load(){const d=await api('devices');setEnabled(d.enabled===true);setDevices(d.devices.filter(x=>x.workflow_id===workflow.id));}
