@@ -7,12 +7,60 @@ import {startVisiblePolling} from '../lib/visible-polling.mjs';
 import {useSharedSignIn} from "../shared/sso/useSharedSignIn.jsx";
 import { LoginPanel, EmailSignIn, EthereumSignIn } from "./shared/login/LoginPanel.jsx";
 import React,{useState,useEffect,useRef} from 'react';import {createRoot} from 'react-dom/client';
-import {Workflow,ShieldCheck,Globe,Activity,Plus,Search,ChevronRight,ArrowUpRight,Play,Pause,Users,Bot,X,Check,ExternalLink,Trash2,RefreshCw,Wallet,Download,Layers,Link,Clock,LogOut,AlertCircle} from 'lucide-react';
+import {productLinks} from './product-links.mjs';
+import {LayoutGrid,ChevronDown,Workflow,ShieldCheck,Globe,Activity,Plus,Search,ChevronRight,ArrowUpRight,Play,Pause,Users,Bot,X,Check,ExternalLink,Trash2,RefreshCw,Wallet,Download,Layers,Link,Clock,LogOut,AlertCircle} from 'lucide-react';
 import {createSiweMessage} from 'viem/siwe';import {siteUrl,sites} from '../lib/sites.mjs';import './style.css';
 async function api(path,body){const r=await fetch('/api/'+path,{cache:'no-store',method:body===undefined?'GET':'POST',headers:body===undefined?{}:{'Content-Type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)});const data=await r.json();if(!r.ok)throw Object.assign(Error(data.error||'Unable to complete request.'),{status:r.status,roles:data.roles,issues:data.issues,path});return data;}
 const short=a=>a.slice(0,6)+'…'+a.slice(-4);
 function save(name,data){const u=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=u;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(u),1000);}
 const Badge=({kind,children})=><span className={'badge '+(kind||'')}>{children}</span>;
+function ProductSwitcher() {
+  const disclosure = useRef(null);
+  useEffect(() => {
+    const details = disclosure.current;
+    function closeOutside(event) {
+      // Only the compact sidebar overlays content. Collapsing the inline
+      // list on pointerdown would move the next link before its click.
+      if (details.open && !details.contains(event.target) && matchMedia('(max-width:900px)').matches) {
+        details.open = false;
+      }
+    }
+    document.addEventListener('pointerdown', closeOutside);
+    document.addEventListener('focusin', closeOutside);
+    return () => {
+      document.removeEventListener('pointerdown', closeOutside);
+      document.removeEventListener('focusin', closeOutside);
+    };
+  }, []);
+
+  function closeOnEscape(event) {
+    if (event.key === 'Escape' && event.currentTarget.open) {
+      event.currentTarget.open = false;
+      event.currentTarget.querySelector('summary').focus();
+    }
+  }
+
+  return (
+    <details className="product-switcher" ref={disclosure} onKeyDown={closeOnEscape}>
+      <summary>
+        <LayoutGrid size={19} aria-hidden="true" />
+        Bittrees <ChevronDown size={16} aria-hidden="true" />
+      </summary>
+      <nav aria-label="Bittrees products">
+        {productLinks('workflows').map(({ id, label, url, current }) =>
+          current ? (
+            <span key={id} aria-current="page">{label} <Check size={16} aria-hidden="true" /></span>
+          ) : (
+            <a key={id} href={url} target="_blank" rel="noreferrer">
+              {label} <ArrowUpRight size={16} aria-hidden="true" />
+            </a>
+          )
+        )}
+      </nav>
+    </details>
+  );
+}
+
 const workflowTabs = [['all','All workflows',Workflow],['automated','Automated',Bot],['human','Human managed',Users]];
 function WorkflowTabs({type, setType, items, children}) {
   function navigate(event, index) {
@@ -218,7 +266,9 @@ useSharedSignIn(me?.identity || null, loaded&&!authorityError);
  if(!me?.identity)return <main className="bt-login-page"><LoginMethods busy={busy} onWallet={()=>run(signIn)} onEmail={emailRequest} onVerify={emailVerify} outerError={error}/></main>;
  const visibleSites=me.ecosystemView?[...new Set([...sites,...items.map(w=>w.site),...(me.managedProjects||[])])]:[...new Set([...items.map(w=>w.site),...(me.managedProjects||[])])];
  return <div className="shell">
- <aside className="sidebar"><a href="/" className="brand" aria-label="Bittrees Workflows"><span className="brand-mark"><Workflow size={25}/></span><span>bittrees<strong>workflows</strong></span></a><div className="scope-label">Bittrees workspace</div><a className="authority-nav" aria-label="Roles authority" href="https://roles.bittrees.org"><ShieldCheck size={19}/><span>Roles authority<small>Access across Bittrees</small></span><ArrowUpRight size={15}/></a><nav aria-label="Main navigation">{[['workflows',Workflow,'Workflows'],['my-workflows',Workflow,'My workflows'],['runs',Activity,'Work activity'],['sites',Globe,'Connected websites'],['roles',Users,'Project roles']].map(([id,Icon,label])=><button className={section===id?'nav active':'nav'} aria-current={section===id?'page':undefined} key={id} onClick={()=>{setSection(id);setSelected(null);}}><Icon size={19}/>{label}{id==='workflows'&&<span className="nav-count">{items.length}</span>}</button>)}</nav><div className="sidebar-note"><Layers size={20}/><p>One place to follow the work.<br/><span>Each website keeps its own source controls.</span></p><a href="https://index.bittrees.org">Explore Bittrees <ArrowUpRight size={14}/></a></div><button className="identity" aria-label={'Workflow authority for '+me.identity} onClick={()=>viewAuthority()}><span className="avatar"><Wallet size={18}/></span><span>{me?.identity?(me.identity.startsWith('0x')?short(me.identity):me.identity):'Sign in'}<small>{me?.admin?'Workflow administrator':me?.projectAdministrator?'Project administrator':me?.ecosystemView?'Ecosystem viewing':me?.managedProjects?.length?'Project administrator':'Roles permissions applied'}</small></span><ChevronRight size={16}/></button></aside>
+ <aside className="sidebar"><a href="/" className="brand" aria-label="Bittrees Workflows"><span className="brand-mark"><Workflow size={25}/></span><span>bittrees<strong>workflows</strong></span></a>
+ <ProductSwitcher />
+ <div className="scope-label">Bittrees workspace</div><a className="authority-nav" aria-label="Roles authority" href="https://roles.bittrees.org"><ShieldCheck size={19}/><span>Roles authority<small>Access across Bittrees</small></span><ArrowUpRight size={15}/></a><nav aria-label="Main navigation">{[['workflows',Workflow,'Workflows'],['my-workflows',Workflow,'My workflows'],['runs',Activity,'Work activity'],['sites',Globe,'Connected websites'],['roles',Users,'Project roles']].map(([id,Icon,label])=><button className={section===id?'nav active':'nav'} aria-current={section===id?'page':undefined} key={id} onClick={()=>{setSection(id);setSelected(null);}}><Icon size={19}/>{label}{id==='workflows'&&<span className="nav-count">{items.length}</span>}</button>)}</nav><div className="sidebar-note"><Layers size={20}/><p>One place to follow the work.<br/><span>Each website keeps its own source controls.</span></p><a href="https://index.bittrees.org">Explore Bittrees <ArrowUpRight size={14}/></a></div><button className="identity" aria-label={'Workflow authority for '+me.identity} onClick={()=>viewAuthority()}><span className="avatar"><Wallet size={18}/></span><span>{me?.identity?(me.identity.startsWith('0x')?short(me.identity):me.identity):'Sign in'}<small>{me?.admin?'Workflow administrator':me?.projectAdministrator?'Project administrator':me?.ecosystemView?'Ecosystem viewing':me?.managedProjects?.length?'Project administrator':'Roles permissions applied'}</small></span><ChevronRight size={16}/></button></aside>
  <main><header className="topbar"><div className="breadcrumb">Bittrees <ChevronRight size={13}/> <span>{section==='my-workflows'?'My workflows':section==='workflows'?'Workflows':section==='runs'?'Work activity':section==='roles'?'Project roles':'Connected websites'}</span></div><div className="top-actions">{me?.projectAdministrator&&<a href="https://roles.bittrees.org/role-management?project=workflow"><ShieldCheck size={15}/> Manage Workflows roles</a>}<a href="https://roles.bittrees.org/authority"><ShieldCheck size={15}/> Roles governs access</a><button className="icon-button" aria-label="Refresh workflows" title="Refresh" disabled={busy} onClick={()=>load().catch(()=>{})}><RefreshCw size={17}/></button></div></header>
  <div className="content"><div className="heading"><div><h1>{section==='my-workflows'?'My workflows':section==='workflows'?'Workflows':section==='runs'?'Work activity':section==='roles'?'Project roles':'Connected websites'}</h1><p>{section==='my-workflows'?'Build and run your own workflows within your current role.':section==='workflows'?'Workflows available through your current project roles.':section==='runs'?'Follow execution, review evidence, and pick up the next human step.':section==='roles'?'Role definitions for the projects you are authorized to administer or view.':'Workflow metadata refreshes automatically. Source apps keep their execution controls.'}</p></div>{section==='workflows'&&(me.admin||me.managedProjects?.length>0)&&<button className="primary" aria-label="Add workflow" onClick={()=>{addDirty.current=false;setActionError('');setModal('add')}}><Plus size={17}/> Add workflow</button>}</div>
  {workspaceError&&<div className="message error" role="status"><AlertCircle size={18}/><span>Refresh failed; showing last known data. Last updated {lastLoadedAt?new Date(lastLoadedAt).toLocaleString():'not yet'}.</span><button aria-label="Retry workspace refresh" onClick={()=>load().catch(()=>{})}>Retry</button></div>}
