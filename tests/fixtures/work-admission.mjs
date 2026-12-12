@@ -12,7 +12,10 @@ export async function admissionFixture(t){
  const sql=(parts,...args)=>sql.query(parts.reduce((q,p,i)=>q+(i?'$'+i:'')+p,''),args);sql.query=f.sql.query;
  await f.db.exec(readFileSync(new URL('../../migrations/007-work-device-admission.sql',import.meta.url),'utf8'));
  await f.db.exec(readFileSync(new URL('../../migrations/007-work-device-admission.sql',import.meta.url),'utf8'));
- await f.db.exec('CREATE TABLE roles_identity_links(identity text PRIMARY KEY,profile_id uuid);');
+ // The authority refresh reads the policy and council before admitting work.
+ await f.db.exec(`CREATE TABLE roles_identity_links(identity text PRIMARY KEY,profile_id uuid);
+  CREATE VIEW roles_authority_policies AS SELECT * FROM fixture_policy;
+  CREATE TABLE roles_partnership_councils(document jsonb);`);
  f.policy.roles.push({id:'owner',scope:'workflow',authentication:'wallet',actions:['workflow.execute']});
  f.policy.grants.push({role:'owner',principal:owner,resources:['fixture-work'],expiresAt:f.policy.expiresAt});f.policy.suspensions=[];
  await sql.query('UPDATE fixture_policy SET document=$1',[f.policy]);await sql.query("INSERT INTO roles_authority_head VALUES(true,'fixture')");
