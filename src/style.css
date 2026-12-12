@@ -50,3 +50,27 @@ dialog.drawer-backdrop::backdrop, dialog.modal-backdrop::backdrop { background:t
 .locked-workspace h1 { margin-bottom:22px; }
 .drawer-actions #source-readonly { flex-basis:100%; font-size:12px; line-height:1.5; color:var(--muted); }
 .workflow-meta .badge { justify-self:start; }
+
+.registry-builder .modal-actions {
+ position:sticky; bottom:-27px; padding:14px 0; background:white;
+ border-top:1px solid #dce3e9;
+}
+.registry-builder :is(input,textarea,select,h3) { scroll-margin-block:20px 96px; }
+.registry-builder [aria-invalid=true] { border-color:#a95564; }
+.registry-builder .help,.registry-builder .role-warning { margin:0 0 14px; line-height:1.55; }
+.registry-builder .role-warning { color:#805107; font-size:12px; }
+.registry-builder .step-actions { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:12px; font-size:12px; }
+.owned-workspace .filters select { width:100%; min-width:0; }
+.owned-workspace .control-note { margin:16px 0; font-size:13px; }
+.owned-workspace .control-note h2 { font-size:15px; }
+.device-connection { font-size:13px; overflow-wrap:anywhere; }
+.device-connection details { margin:12px 0; }
+.device-connection fieldset { border:0; margin:0; padding:0; min-width:0; }
+.device-connection label { display:grid; gap:4px; margin:12px 0 4px; }
+.device-connection :is(input,select) { min-width:0; max-width:100%; }
+.device-connection .review-device { display:flex; align-items:center; gap:8px; }
+.device-connection [role=status] { color:#237a68; font-weight:600; }
+@media(max-width:640px) {
+ .registry-builder .modal-actions { bottom:-22px; }
+ .registry-builder .form-grid>* { min-width:0; }
+}

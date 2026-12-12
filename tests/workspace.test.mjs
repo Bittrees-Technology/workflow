@@ -169,3 +169,65 @@ test('workflow suspension follows linked subjects without exposing principals or
   assert.equal((await call(unrelated,'me')).data.workflowSuspended,false);
  }finally{await db.query('UPDATE roles_authority_policies SET document=$1',[policy]);}
 });
+
+test('registry validation identifies invalid fields and step positions',async()=>{
+ const {id,...workflow}=defs[0];
+ workflow.name=' ';
+ workflow.steps=[{...workflow.steps[0],description:' '},{...workflow.steps[0],mode:'automated'}];
+ const r=await call(wallet,'workflows/create','POST',{workflow});
+ assert.equal(r.status,400);
+ assert.deepEqual(r.data.issues.map(i=>i.path),[['name'],['steps',0,'description'],['steps',1,'mode']]);
+ assert.ok(r.data.issues.every(i=>i.message&&!('input' in i)));
+});
+
+test('a lost device grant response recovers the exact owner row without granting twice',async t=>{
+ const {approveDevice}=await import('../src/device-approval.mjs');
+ const env={WORKFLOW_DEVICE_WORKER_ENABLED:'1',WORKFLOW_MCP_DEVICE_TOKEN:'x'.repeat(40),ROLES_MCP_DECISION_PUBLIC_KEY:'synthetic'};
+ for(const [key,value] of Object.entries(env)){
+  const old=process.env[key];process.env[key]=value;
+  t.after(()=>{if(old===undefined)delete process.env[key];else process.env[key]=old;});
+ }
+ const workflowId='synthetic-device',scope={label:'Reviewed Mac',principal:'agent:'+randomUUID(),tenant:'example',workspace:'team',workflowId};
+ await sql`INSERT INTO workflow_definitions(id,document) VALUES(${workflowId},'{"adapter":"local-ai"}'::jsonb)`;
+ const grant={...scope,id:randomUUID(),confirmed:true,expiresAt:null};
+ await sql`UPDATE workflow_sessions SET authenticated_at=now()-interval '11 minutes' WHERE identity=${wallet}`;
+ assert.equal((await call(wallet,'devices/grant','POST',grant)).status,403);
+ await sql`UPDATE workflow_sessions SET authenticated_at=now() WHERE identity=ANY(${[wallet,unrelated]}::text[])`;
+ assert.equal((await call(unrelated,'devices/grant','POST',grant)).status,403);
+ assert.equal((await call(wallet,'devices/grant','POST',{...grant,principal:'agent:'+'-'.repeat(36)})).status,400);
+ let writes=0,reads=0,body;
+ async function api(path,b){
+  const r=await call(wallet,path,b?'POST':'GET',b);
+  assert.equal(r.status,200);
+  if(b){body=b;writes++;throw Error('Connection interrupted after commit');}
+  reads++;assert.equal(path,'devices?id='+body.id);
+  if(reads===1)throw Error('Read interrupted');
+  return JSON.parse(JSON.stringify(r.data));
+ }
+ await assert.rejects(approveDevice(api,wallet,scope,'900'),/Read interrupted/);
+ const saved=await approveDevice(api,wallet,scope,'900');
+ assert.equal(writes,1);assert.equal(reads,2);assert.equal(saved.id,body.id);
+ assert.equal(saved.tenant,scope.tenant);assert.equal(saved.workspace,scope.workspace);
+ assert.deepEqual((await call(unrelated,'devices?id='+saved.id)).data.devices,[]);
+ assert.equal((await call(wallet,'devices?id=invalid')).status,400);
+ assert.equal((await call(wallet,'devices/grant','POST',body)).status,403);
+ assert.equal((await call(wallet,'devices')).data.devices.length,1);
+ assert.equal((await call(wallet,'devices/revoke','POST',{id:saved.id,confirmed:true})).status,200);
+ assert.ok((await call(wallet,'devices?id='+saved.id)).data.devices[0].revoked_at);
+});
+
+test('retry keeps the reviewed expiry and ID, and mismatched scope cannot be selected',async()=>{
+ const {approveDevice}=await import('../src/device-approval.mjs');
+ const scope={label:'Mac',principal:'agent:'+randomUUID(),tenant:'example',workspace:'team',workflowId:'workflow'};
+ const writes=[];
+ async function api(path,body){
+  if(!body)return {enabled:true,devices:[]};
+  writes.push(body);
+  if(writes.length===1)throw Error('Offline');
+  return {...scope,id:body.id,workflow_id:scope.workflowId,expires_at:body.expiresAt,workspace:'different'};
+ }
+ await assert.rejects(approveDevice(api,wallet,scope,'3600'),/could not be verified/);
+ await assert.rejects(approveDevice(api,wallet,scope,'3600'),/does not match/);
+ assert.equal(writes.length,2);
+ assert.deepEqual(writes[1],writes[0]);
+});

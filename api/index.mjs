@@ -205,7 +205,11 @@ export function createHandler({connect=()=>boundedSql(neon(process.env.DATABASE_
  if(!actor){if(route==='me'&&req.method==='GET')return send(200,{identity:null});if(route==='workspace'&&req.method==='GET')return send(200,{me:{identity:null},workflows:[],sources:[],projectRoles:[],runs:[]});throw fail('Sign in with Ethereum or email to continue.',401);}
  if(route.startsWith('own/')){
   const own=createOwnedWorkflows({sql,readAuthority:readPersonalAuthority,fetcher});
-  if(route==='own/workspace'&&req.method==='GET'){await limit('personal-role-checks:'+actor,60);return send(200,await own.workspace(actor,new URL(req.url,origin()).searchParams.get('project')||'workflow'));}
+  if(route==='own/workspace'&&req.method==='GET'){
+   await limit('personal-role-checks:'+actor,60);
+   const params=new URL(req.url,origin()).searchParams;
+   return send(200,await own.workspace(actor,params.get('project')||'workflow',params.get('scopesOnly')==='1'));
+  }
   if(req.method!=='POST')throw fail('Not found.',404);
   await limit('writes',120);
   const action={'own/create':'create','own/status':'status','own/start':'start','own/update':'update'}[route];
@@ -222,7 +226,17 @@ export function createHandler({connect=()=>boundedSql(neon(process.env.DATABASE_
  await accessSnapshot(sql,actor,{authoritySql,readProjectAdministration:readAdministration});
  return send(200,await admitWorkRun(sql,actor,b));
  }
- if(route==='devices'&&req.method==='GET'){if(!deviceWorkerEnabled())return send(200,{enabled:false,devices:[]});return send(200,{enabled:true,devices:await sql`SELECT id,principal,workflow_id,label,expires_at,revoked_at FROM workflow_devices WHERE owner=${actor} ORDER BY created_at DESC LIMIT 100`});}
+ if(route==='devices'&&req.method==='GET'){
+  if(!deviceWorkerEnabled())return send(200,{enabled:false,devices:[]});
+  const id=new URL(req.url,origin()).searchParams.get('id');
+  if(id!==null&&!uuid(id))throw fail('Invalid device connection ID.');
+  // A grant's client-generated primary key also identifies an uncertain operation.
+  // An exact lookup must still work when the row has aged out of the recent list.
+  const devices=await sql`SELECT id,principal,workflow_id,label,tenant,workspace,expires_at,revoked_at
+   FROM workflow_devices WHERE owner=${actor} AND (${id}::uuid IS NULL OR id=${id}::uuid)
+   ORDER BY created_at DESC LIMIT 100`;
+  return send(200,{enabled:true,devices});
+ }
  if(route==='devices/grant'&&req.method==='POST'){
  if(!deviceWorkerEnabled())throw fail('Local AI device execution is not enabled.',503);
  await limit('writes',120);
@@ -344,6 +358,9 @@ export function createHandler({connect=()=>boundedSql(neon(process.env.DATABASE_
   // Only authenticated workspace reads need expiry details, never sign-in probes.
   const roles=['me','workspace'].includes(diagnosticRoute)?e.roles:null;
   return send(503,{error:e.message,roles:roles??rolesStatus(null)});
+ }
+ if(diagnosticRoute==='workflows/create'&&e.name==='ZodError'){
+  return send(400,{error:'Review the highlighted workflow fields.',issues:e.issues.map(({path,message})=>({path,message}))});
  }
  return send(e.status|| (e.name==='ZodError'?400:503),{error:e.status?e.message:e.name==='ZodError'?'Check the workflow fields and step execution types.':'The workflow service is temporarily unavailable.'});}
 }
