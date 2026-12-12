@@ -68,18 +68,18 @@ export default function OwnedWorkflows({identity}){
    <button className="primary" disabled={busy} onClick={()=>setEditing(!editing)}>{editing?'Close builder':'Build a workflow'}</button>
    {editing&&<OwnedBuilder scopes={scopes} busy={busy} submit={body=>act('create',body,()=>setEditing(false))}/>}
    <div className="run-list">{data.workflows.map(w=><article className="run-card" key={w.id}>
-    <div className="run-heading"><div><h2>{w.name}</h2><p>{w.site} · {w.roles.join(', ')} · {w.kind==='automated'?'Automated':'Human managed'}</p></div><span className="badge">{w.status}</span></div>
+    <div className="run-heading"><div><h2>{w.name}</h2><p>{w.site} · {w.roles.join(', ')} · {w.kind==='automated'?'Automated':'Human managed'}</p></div><span className={'badge '+w.status}>{w.status==='paused'?'Paused':'Active'}</span></div>
     <p>{w.description}</p><ol className="steps">{w.steps.map((s,i)=><li key={i}><span className="step-number">{i+1}</span><div><h3>{s.title}</h3><p>{s.description}</p><small>{s.role}</small></div></li>)}</ol>
     <div className="run-actions">
      <button className="primary" disabled={busy||w.status!=='active'} onClick={()=>act('start',{workflowId:w.id})}>{w.kind==='automated'?'Run availability check':'Start workflow'}</button>
-     <button disabled={busy} onClick={()=>act('status',{workflowId:w.id,revision:w.revision,status:w.status==='paused'?'active':'paused'})}>{w.status==='paused'?'Resume workflow':'Pause workflow'}</button>
+     <button disabled={busy} onClick={()=>act('status',{workflowId:w.id,revision:w.revision,status:w.status==='paused'?'active':'paused'})}>{w.status==='paused'?'Resume in hub':'Pause in hub'}</button>
      <details><summary>Remove workflow</summary><p>Remove this definition and cancel its pending runs. Saved evidence is retained.</p><button className="danger" disabled={busy} onClick={()=>act('status',{workflowId:w.id,revision:w.revision,status:'removed'})}>Confirm removal</button></details>
     </div>
    </article>)}</div>
    <h2>My work activity</h2>{!data.runs.length&&<p>No runs yet. Start one of your workflows to follow its progress.</p>}
    <RunBoard runs={data.runs} workflows={data.workflows} renderRun={r=>{
     const next=r.steps.findIndex(s=>s.status!=='completed'),w=data.workflows.find(w=>w.id===r.workflowId),body={workflowId:r.workflowId,runId:r.id,revision:r.revision};
-    return <article className="run-card" key={r.id}><div className="run-heading"><h3>{r.name}</h3><span className="badge">{r.status}</span></div>
+    return <article className="run-card" key={r.id}><div className="run-heading"><h3>{r.name}</h3><span className={'badge '+r.status}>{r.status==='paused'?'Paused':r.status}</span></div>
      <ol className="steps">{r.steps.map((s,i)=><li key={i}><span className="step-number">{i+1}</span><div><h4>{s.title}</h4><p>{s.note||s.description}</p><small>{s.status}</small>
       {r.kind==='human'&&r.status==='running'&&i===next&&w?.status==='active'&&<div className="complete-step"><label>Completion evidence<input aria-label={'Evidence for '+s.title} maxLength={2000} value={notes[r.id]||''} onChange={e=>setNotes({...notes,[r.id]:e.target.value})}/></label><button disabled={busy||(notes[r.id]||'').trim().length<3} onClick={()=>act('update',{...body,action:'complete',stepIndex:i,note:notes[r.id]},()=>setNotes(current=>({...current,[r.id]:''})))}>Complete step</button></div>}
      </div></li>)}</ol>

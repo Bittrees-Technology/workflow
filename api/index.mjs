@@ -239,7 +239,7 @@ export function createHandler({connect=()=>boundedSql(neon(process.env.DATABASE_
  // Workspace and catalogue reads consume source-owned metadata. Hub writes select their
  // own record below; session permissions and hub history use hub definitions.
  // Keep current authority checks per request, without a cross-user data cache.
- const roles=rolesStatus(p);
+ const roles=rolesStatus(p,Date.now(),context);
  if(!roles.workflowAuthorityActive&&route!=='authority/proposal'&&!(req.method==='GET'&&['me','workspace'].includes(route))){
   return send(503,{error:'Workflow authority is inactive.',roles});
  }
@@ -249,7 +249,10 @@ export function createHandler({connect=()=>boundedSql(neon(process.env.DATABASE_
  const visible=items.filter(w=>w.status!=='removed'&&canViewWorkflow(p,context,w));
  const projects=[...new Set([...sites,...items.map(w=>w.site),...(p?.grants||[]).flatMap(g=>(g.resources||[]).filter(r=>/^project:[a-z][a-z0-9-]{0,62}$/.test(r)).map(r=>r.slice(8)))])].filter(validProjectId);
  const managedProjects=projects.filter(site=>canManageProject(p,context,site));
- const me={identity:actor,deviceWorkerEnabled:deviceWorkerEnabled(),projectAdministrator:projectAdministrator(p,context),canPrepareProposal:actor===ROOT||admin(p,context),admin:admin(p,context),ecosystemView:ecosystemView(p,context),managedProjects,permissions:visible.filter(w=>canExecute(p,context,w)).map(w=>w.id),canReadRuns:items.some(w=>canViewWorkflow(p,context,w)&&canReadRun(p,context,w)),roles,authority:roles.authority,policyActive:roles.policyActive,workflowAuthorityActive:roles.workflowAuthorityActive};
+ const me={identity:actor,deviceWorkerEnabled:deviceWorkerEnabled(),projectAdministrator:projectAdministrator(p,context),canPrepareProposal:actor===ROOT||admin(p,context),admin:admin(p,context),ecosystemView:ecosystemView(p,context),managedProjects,permissions:visible.filter(w=>canExecute(p,context,w)).map(w=>w.id),canReadRuns:items.some(w=>canViewWorkflow(p,context,w)&&canReadRun(p,context,w)),roles,
+  authority:roles.authority,controllerUrl:roles.controllerUrl,policyActive:roles.policyActive,
+  policyRevision:roles.policyRevision,policyExpiresAt:roles.policyExpiresAt,policyExpired:roles.policyExpired,
+  workflowSuspended:roles.workflowSuspended,workflowAuthorityActive:roles.workflowAuthorityActive};
  const catalogue={workflows:visible,projectRoles:projectRoleViews(p,context,visible),authority:'https://roles.bittrees.org',sources:synced.sources,coverage:'Source workflow metadata updates on refresh. Private content and execution approvals stay in the source app.'};
  async function readRuns() {
  const readable=items.filter(w=>canViewWorkflow(p,context,w)&&canReadRun(p,context,w)).map(w=>w.id);
@@ -270,7 +273,8 @@ export function createHandler({connect=()=>boundedSql(neon(process.env.DATABASE_
  }
  // The policy may have expired while waiting for source metadata or run evidence.
  function sendRead(body){
-  if(!rolesStatus(p).policyActive)throw new RolesUnavailable();
+  const status=rolesStatus(p);
+  if(!status.policyActive)throw new RolesUnavailable(undefined,status);
   return send(200,body);
  }
  if(route==='workspace'&&req.method==='GET')return sendRead({me,...catalogue,runs:await readRuns()});
@@ -280,7 +284,7 @@ export function createHandler({connect=()=>boundedSql(neon(process.env.DATABASE_
  if(actor!==ROOT&&!admin(p,context))throw fail('Only the controller or a current workflow administrator can prepare this proposal.',403);
  const [head]=await sql`SELECT h.revision,h.digest,p.document FROM roles_authority_head h LEFT JOIN roles_authority_policies p ON p.digest=h.digest WHERE h.singleton=true`;if(!head)throw fail('Roles authority is unavailable.',503);
  const policy=workflowProposal(head);
- return send(200,{policy,controller:ROOT,activation:'Approve this exact policy through the controller Safe in TLD. Preparing it does not activate access.',roles:'https://roles.bittrees.org/authority',controllerUrl:'https://tld.bittrees.org'});}
+ return send(200,{policy,controller:ROOT,activation:'Approve this exact policy through the controller Safe in TLD. Preparing it does not activate access.',roles:'https://roles.bittrees.org/authority',controllerUrl:roles.controllerUrl});}
  if(route==='runs'&&req.method==='GET'){
  if(!me.canReadRuns)throw fail('Roles has not granted run-history access.',403);return sendRead({runs:await readRuns()});}
  if(req.method!=='POST')throw fail('Not found.',404);
@@ -336,7 +340,11 @@ export function createHandler({connect=()=>boundedSql(neon(process.env.DATABASE_
  if((e instanceof RolesUnavailable&&e.cause)||(!e.status&&e.name!=='ZodError')){
   try{reportFailure(serviceDiagnostic(e,diagnosticRoute));}catch{/* Diagnostics cannot alter the protected response. */}
  }
- if(e instanceof RolesUnavailable)return send(503,{error:e.message,roles:rolesStatus(null)});
+ if(e instanceof RolesUnavailable){
+  // Only authenticated workspace reads need expiry details, never sign-in probes.
+  const roles=['me','workspace'].includes(diagnosticRoute)?e.roles:null;
+  return send(503,{error:e.message,roles:roles??rolesStatus(null)});
+ }
  return send(e.status|| (e.name==='ZodError'?400:503),{error:e.status?e.message:e.name==='ZodError'?'Check the workflow fields and step execution types.':'The workflow service is temporarily unavailable.'});}
 }
 }
