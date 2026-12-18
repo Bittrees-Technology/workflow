@@ -3,6 +3,7 @@ import Dialog from './Dialog.jsx';
 import RunBoard from './RunBoard.jsx';
 import OwnedWorkflows from './OwnedWorkflows.jsx';
 import DeviceConnection from './DeviceConnection.jsx';
+import {createHubStartIntents} from './hub-start-intents.mjs';
 import {startVisiblePolling} from '../lib/visible-polling.mjs';
 import {useSharedSignIn} from "../shared/sso/useSharedSignIn.jsx";
 import { LoginPanel, EmailSignIn, EthereumSignIn } from "./shared/login/LoginPanel.jsx";
@@ -145,13 +146,16 @@ function siteStatus(site,sources){
  if(source?.status==='unavailable')return 'Sync unavailable';
  return site==='roles'?'Policy connected':'Reviewed handoff';
 }
-function WorkflowControls({workflow:w,busy,deviceWorkerEnabled,start,change,remove}){
+function startLabel(intent,fallback){
+ return intent?.acknowledged?'Start another run':intent?'Retry start':fallback;
+}
+function WorkflowControls({workflow:w,busy,deviceWorkerEnabled,start,intent,change,remove}){
  const source=w.control==='source', paused=w.status==='paused';
  const url=siteUrl(w.site)+(w.site==='ai'?'/workflows':'');
  return <div className="drawer-actions">
    {w.sourceSync&&<p id="source-readonly">Synced listings are read-only. You cannot hide or remove them here. Only source controls can change the schedule.</p>}
    {source?<a className="primary" href={url} target="_blank" rel="noreferrer"><ExternalLink size={16}/> Open source controls</a>
-    :<button className="primary" disabled={busy||paused||(w.adapter==='local-ai'&&!deviceWorkerEnabled)} onClick={start}><Play size={16}/> {w.kind==='automated'?'Run workflow':'Start workflow'}</button>}
+    :<button className="primary" disabled={busy||paused||(w.adapter==='local-ai'&&!deviceWorkerEnabled)} onClick={start}><Play size={16}/> {startLabel(intent,w.kind==='automated'?'Run workflow':'Start workflow')}</button>}
    {w.sourceSync?<button disabled aria-describedby="source-readonly">Hide from hub</button>
     :<button disabled={busy} onClick={change}>{paused?<Play size={16}/>:<Pause size={16}/>} {source?(paused?'Resume listing':'Pause listing'):(paused?'Resume in hub':'Pause in hub')}</button>}
    {!w.sourceSync&&<button className="danger icon-button" aria-label="Remove workflow" disabled={busy} onClick={remove}><Trash2 size={17}/></button>}
@@ -165,7 +169,9 @@ function App(){
  const [deviceBusy,setDeviceBusy]=useState(false);
  const [sources,setSources]=useState([]),[items,setItems]=useState([]),[me,setMe]=useState(null),[runs,setRuns]=useState([]),[projectRoles,setProjectRoles]=useState([]),[loaded,setLoaded]=useState(false),[error,setError]=useState(''),[workspaceError,setWorkspaceError]=useState(''),[runsError,setRunsError]=useState(''),[actionError,setActionError]=useState(''),[lastLoadedAt,setLastLoadedAt]=useState(null),[notice,setNotice]=useState(''),[busy,setBusy]=useState(false),[section,setSection]=useState(new URLSearchParams(location.search).has('run')?'runs':'workflows'),[type,setType]=useState('all'),[role,setRole]=useState(new URLSearchParams(location.search).get('role')||''),[site,setSite]=useState(new URLSearchParams(location.search).get('site')||''),[query,setQuery]=useState(''),[status,setStatus]=useState('all'),[sort,setSort]=useState('name'),[selected,setSelected]=useState(null),[modal,setModal]=useState(null),[removeId,setRemoveId]=useState(null),[startTarget,setStartTarget]=useState(null);
 useSharedSignIn(me?.identity || null, loaded&&!authorityError);
- const walletChanged=useRef(false),workspaceRequest=useRef(0);
+ const walletChanged=useRef(false),workspaceRequest=useRef(0),hubStarts=useRef(null);
+ if(!hubStarts.current)hubStarts.current=createHubStartIntents();
+ function invalidateHubSession(){hubStarts.current.invalidate();workspaceRequest.current++;}
  const clearPrivate=()=>{setSources([]);setItems([]);setRuns([]);setProjectRoles([]);setSelected(null);};
  function clearActions(){
   setRemoveId(null);setStartTarget(null);setModal(current=>current==='authority'?current:null);
@@ -176,28 +182,30 @@ useSharedSignIn(me?.identity || null, loaded&&!authorityError);
  }
  const load=async()=>{
   // A slow poll must not restore controls after a newer authority response.
-  const request=++workspaceRequest.current;
+  const request=++workspaceRequest.current,acknowledged=hubStarts.current.acknowledged();
   try{
    const c=await api('workspace'),m=c.me;
    if(request!==workspaceRequest.current)return;
    setAuthorityError(null);setWorkspaceError('');setRunsError('');setLastLoadedAt(Date.now());
+   if(hubStarts.current.identify(m?.identity||null)){setBusy(false);clearActions();setSelected(null);setDeviceConnection('');}
    setMe(m);setLoaded(true);
    if(!m?.identity||lockReason(m)){clearPrivate();clearActions();return {m};}
    setItems(c.workflows);setSources(c.sources||[]);setProjectRoles(c.projectRoles||[]);setRuns(c.runs||[]);
+   hubStarts.current.refreshed(acknowledged,m.canReadRuns?c.runs||[]:[]);
    return {c,m};
   }catch(e){
    if(request!==workspaceRequest.current)return;
    setLoaded(true);
-   if(e.status===401){clearPrivate();clearActions();setAuthorityError(null);setMe({identity:null});setWorkspaceError('');}
+   if(e.status===401){invalidateHubSession();setBusy(false);clearPrivate();clearActions();setAuthorityError(null);setMe({identity:null});setWorkspaceError('');}
    else if(e.roles)authorityFailed(e.roles);
    else setWorkspaceError(e.message);
    throw e;
   }
  };
  useEffect(()=>startVisiblePolling(()=>{if(!walletChanged.current)return load().catch(()=>{});},{intervalMs:30000}),[]);
- useEffect(()=>{const handler=()=>{if(!me?.identity?.startsWith('0x'))return;walletChanged.current=true;workspaceRequest.current++;clearPrivate();clearActions();setAuthorityError(null);setMe({identity:null});api('auth/logout',{}).catch(()=>{});};window.ethereum?.on?.('accountsChanged',handler);return()=>window.ethereum?.removeListener?.('accountsChanged',handler);},[me?.identity]);
- async function run(fn,target='page'){if(busy)return;setBusy(true);setError('');setActionError('');if(target==='runs')setRunsError('');setNotice('');try{await fn();}catch(e){if(e.status===401){workspaceRequest.current++;clearPrivate();clearActions();setAuthorityError(null);setMe({identity:null});}else if(e.roles){authorityFailed(e.roles);if(e.path!=='workspace')await load().catch(()=>{});}else if(e.status===403||e.status===409){await load().catch(()=>{});}if(target==='drawer'||target==='modal')setActionError(e.message);else if(target==='runs')setRunsError(e.message);else if(target!=='workspace')setError(e.message);}finally{setBusy(false);}}
- async function signIn(){if(!window.ethereum)throw Error('Open this website in a browser with an Ethereum wallet installed.');const [address]=await window.ethereum.request({method:'eth_requestAccounts'});const c=await api('auth/nonce',{});const issuedAt=new Date();const message=createSiweMessage({address,chainId:1,domain:c.domain,uri:c.uri,nonce:c.nonce,version:'1',issuedAt,expirationTime:new Date(issuedAt.getTime()+300000),statement:'Sign in to Bittrees Workflows. Your permissions are decided by Bittrees Roles.'});const signature=await window.ethereum.request({method:'personal_sign',params:['0x'+Array.from(new TextEncoder().encode(message),b=>b.toString(16).padStart(2,'0')).join(''),address]});await api('auth/wallet',{message,signature});walletChanged.current=false;await load();setModal(null);setNotice('Wallet connected. Current Roles permissions loaded.');}
+ useEffect(()=>{const handler=()=>{if(!me?.identity?.startsWith('0x'))return;walletChanged.current=true;invalidateHubSession();setBusy(false);clearPrivate();clearActions();setAuthorityError(null);setMe({identity:null});api('auth/logout',{}).catch(()=>{});};window.ethereum?.on?.('accountsChanged',handler);return()=>window.ethereum?.removeListener?.('accountsChanged',handler);},[me?.identity]);
+ async function run(fn,target='page',isCurrent=()=>true){if(busy)return;setBusy(true);setError('');setActionError('');if(target==='runs')setRunsError('');setNotice('');try{await fn();}catch(e){if(!isCurrent())return;if(e.status===401){invalidateHubSession();setBusy(false);clearPrivate();clearActions();setAuthorityError(null);setMe({identity:null});}else if(e.roles){authorityFailed(e.roles);if(e.path!=='workspace')await load().catch(()=>{});}else if(e.status===403||e.status===409){await load().catch(()=>{});}if(target==='drawer'||target==='modal')setActionError(e.message);else if(target==='runs')setRunsError(e.message);else if(target!=='workspace')setError(e.message);}finally{if(isCurrent())setBusy(false);}}
+ async function signIn(){if(!window.ethereum)throw Error('Open this website in a browser with an Ethereum wallet installed.');invalidateHubSession();const [address]=await window.ethereum.request({method:'eth_requestAccounts'});const c=await api('auth/nonce',{});const issuedAt=new Date();const message=createSiweMessage({address,chainId:1,domain:c.domain,uri:c.uri,nonce:c.nonce,version:'1',issuedAt,expirationTime:new Date(issuedAt.getTime()+300000),statement:'Sign in to Bittrees Workflows. Your permissions are decided by Bittrees Roles.'});const signature=await window.ethereum.request({method:'personal_sign',params:['0x'+Array.from(new TextEncoder().encode(message),b=>b.toString(16).padStart(2,'0')).join(''),address]});await api('auth/wallet',{message,signature});walletChanged.current=false;await load();setModal(null);setNotice('Wallet connected. Current Roles permissions loaded.');}
  const manages=site=>Boolean(me?.admin||me?.managedProjects?.includes(site));
  function needAdmin(fn,site){if(!me?.identity){setModal('login');return;}if(!me.admin&&!me.managedProjects?.includes(site)){viewAuthority('manage');return;}run(fn,'drawer');}
  async function statusChange(w,next){await api('workflows/status',{workflowId:w.id,status:next,revision:w.revision});await load();if(next==='removed')setSelected(null);closeRemove();setNotice(next==='removed'?'Workflow removed from the registry. Its run history is retained.':w.control==='source'?(next==='paused'?'Hub listing paused.':'Hub listing resumed.')+' Source schedules are unchanged.':next==='paused'?'Workflow paused in hub.':'Workflow resumed in hub.');}
@@ -212,32 +220,45 @@ useSharedSignIn(me?.identity || null, loaded&&!authorityError);
  }
  function closeRemove(){setRemoveId(null);setActionError('');}
  function openWorkflow(id){setSelected(id);setActionError('');setError('');}
- async function beginWorkflow(w){
-  if(!w)return;
-  setModal(null);setStartTarget(null);
-  run(async()=>{const operationId=crypto.randomUUID();if(w.adapter==='local-ai'&&!deviceConnection)throw Error('Choose an approved local device.');const result=await api('runs/start',{workflowId:w.id,operationId,...(w.adapter==='local-ai'?{connectionId:deviceConnection}:{})});await load();setSelected(null);setSection('runs');setNotice(result.notice||'Run created. Follow its progress below.');},'drawer');
- }
- function requestStart(w){
+ const drawerIntent=hubStarts.current.intent(active?.id);
+ function beginWorkflow(w,target='drawer',intent){
+  if(!w||busy)return;
   if(!me?.identity){setModal('login');return;}
   if(!me.permissions.includes(w.id)){viewAuthority('execute');return;}
-  if(!me.canReadRuns){setStartTarget(w);setModal('run-visibility');return;}
-  beginWorkflow(w);
+  const report=message=>target==='runs'?setRunsError(message):setActionError(message);
+  if(w.adapter==='local-ai'&&!deviceConnection){report('Choose an approved local device in this workflow before starting.');return;}
+  let entry;
+  try{entry=hubStarts.current.acquire({identity:me.identity,workflowId:w.id,...(w.adapter==='local-ai'?{connectionId:deviceConnection}:{})},intent?.acknowledged?intent.entry:undefined);}
+  catch(e){report(e.message);return;}
+  const current=()=>hubStarts.current.current(entry);
+  setModal(null);setStartTarget(null);
+  void run(async()=>{
+   const result=await hubStarts.current.send(entry,body=>api('runs/start',body));
+   if(!current())return;
+   const confirmation=result.notice||'Run created. Follow its progress below.';
+   setSelected(null);setSection('runs');setNotice(confirmation);
+   try{await load();}
+   catch(e){if(current()&&!e.roles)setNotice(confirmation+' The list could not refresh. Refresh to check progress.');}
+  },target,current);
+ }
+ function requestStart(w,intent){
+  if(!me?.identity){setModal('login');return;}
+  if(!me.permissions.includes(w.id)){viewAuthority('execute');return;}
+  if(!me.canReadRuns){setStartTarget({w,intent});setModal('run-visibility');return;}
+  beginWorkflow(w,'drawer',intent);
  }
  function resumeWorkflow(w){
   if(!me?.identity){setModal('login');return;}
   if(!manages(w.site)){viewAuthority('manage');return;}
   run(()=>statusChange(w,'active'),'runs');
  }
- function runAgain(w){
-  if(!w)return;
-  run(async()=>{await api('runs/start',{workflowId:w.id,operationId:crypto.randomUUID()});await load();setSection('runs');setNotice('A new run was started. Follow its progress below.');},'runs');
- }
+ function runAgain(w,intent){beginWorkflow(w,'runs',intent);}
  async function emailRequest(email){return api('auth/email',{email});}
- async function emailVerify(challenge,code){await api('auth/verify-email',{challenge,code});walletChanged.current=false;await load();setModal(null);}
+ async function emailVerify(challenge,code){invalidateHubSession();await api('auth/verify-email',{challenge,code});walletChanged.current=false;await load();setModal(null);}
  if(!loaded)return <div className="login-page"><div className="login-card"><Workflow size={30}/><h1>Bittrees Workflows</h1><p>Checking your sign-in…</p></div></div>;
  const policy=authorityError||me;
  const locked=Boolean((authorityError||me?.identity)&&lockReason(policy));
- const signOut=()=>run(async()=>{await api('auth/logout',{});await load();closeModal();},'modal');
+ const signOut=()=>run(async()=>{invalidateHubSession();await api('auth/logout',{});await load();closeModal();},'modal');
  const authorityDialog=modal==='authority'&&<Dialog busy={busy} title="Workflow authority" close={closeModal}
    description={locked?undefined:authorityReasons[denial]||'Roles checks the current policy on each action. Workflow access requires an approved role.'}>
   <PolicyStatus policy={policy}/>
@@ -264,6 +285,8 @@ useSharedSignIn(me?.identity || null, loaded&&!authorityError);
   {authorityDialog}
  </main>;
  if(!me?.identity)return <main className="bt-login-page"><LoginMethods busy={busy} onWallet={()=>run(signIn)} onEmail={emailRequest} onVerify={emailVerify} outerError={error}/></main>;
+ const starts=hubStarts.current.acknowledged().filter(e=>e.identity===me.identity&&
+  me.permissions.includes(e.body.workflowId)&&items.some(w=>w.id===e.body.workflowId));
  const visibleSites=me.ecosystemView?[...new Set([...sites,...items.map(w=>w.site),...(me.managedProjects||[])])]:[...new Set([...items.map(w=>w.site),...(me.managedProjects||[])])];
  return <div className="shell">
  <aside className="sidebar"><a href="/" className="brand" aria-label="Bittrees Workflows"><span className="brand-mark"><Workflow size={25}/></span><span>bittrees<strong>workflows</strong></span></a>
@@ -281,7 +304,19 @@ useSharedSignIn(me?.identity || null, loaded&&!authorityError);
  </WorkflowTabs>
  <div className="bottom-note"><Link size={17}/><span>Need to change who can do what? Manage permissions in <a href="https://roles.bittrees.org">Bittrees Roles</a>.</span><button onClick={()=>save('bittrees-workflow-catalogue.json',{workflows:items,exportedAt:new Date().toISOString()})}><Download size={15}/> Export registry</button></div></>}
  {section==='my-workflows'&&<OwnedWorkflows key={me.identity} identity={me.identity} projects={visibleSites}/>}
- {section==='runs'&&<section className="run-list">{runsError&&<p className="form-error" role="alert">{runsError}</p>}{!me?.canReadRuns?<div className="empty"><ShieldCheck size={32}/><h2>Run history needs Roles access</h2><p>Your current role needs a separate grant to view execution records and completion evidence.</p><button className="primary" onClick={()=>viewAuthority('history')}>{me?.identity?'View authority':'Connect wallet'}</button></div>:runs.length===0?<div className="empty"><Activity size={32}/><h2>No runs yet</h2><p>Start a hub-managed workflow to create a run and follow its steps.</p><button onClick={()=>setSection('workflows')}>Browse workflows</button></div>:<RunBoard runs={runs} workflows={items} onWorkflowSelect={id=>{setSection('workflows');openWorkflow(id);}} renderRun={r=>{const workflow=items.find(w=>w.id===r.workflowId);return <RunCard key={r.id} run={r} workflow={workflow} busy={busy} canExecute={me.permissions.includes(r.workflowId)} canManageWorkflow={Boolean(workflow&&manages(workflow.site))} onWorkflowSelect={id=>{setSection('workflows');openWorkflow(id);}} resumeWorkflow={resumeWorkflow} runAgain={()=>runAgain(workflow)} update={(body)=>run(async()=>{await api('runs/update',{...body,runId:r.id,workflowId:r.workflowId,revision:r.revision});await load();},'runs')}/>;}} />}</section>}
+ {section==='runs'&&<section className="run-list">
+ {starts.map(entry=>{
+  const id=entry.body.workflowId;
+  const row=me.canReadRuns&&entry.visible&&runs.find(r=>r.workflowId===id&&r.id===entry.result.id);
+  return <section className="control-note" aria-label="Confirmed start" key={entry.body.operationId}>
+   <strong>{items.find(w=>w.id===id).name} · Start confirmed</strong>
+   <p className="run-reference">Run {entry.result.id}</p>
+   <p>{row?'Last visible status: '+row.status:'Status unavailable in the current view.'}</p>
+   <button disabled={busy} onClick={()=>load().catch(()=>{})}>Check status</button>
+   {lastLoadedAt&&<small> Last workspace update {new Date(lastLoadedAt).toLocaleTimeString()}</small>}
+  </section>;
+ })}
+ {runsError&&<p className="form-error" role="alert">{runsError}</p>}{!me?.canReadRuns?<div className="empty"><ShieldCheck size={32}/><h2>Run history needs Roles access</h2><p>Your current role needs a separate grant to view execution records and completion evidence.</p><button className="primary" onClick={()=>viewAuthority('history')}>{me?.identity?'View authority':'Connect wallet'}</button></div>:runs.length===0?starts.length?null:<div className="empty"><Activity size={32}/><h2>No runs yet</h2><p>Start a hub-managed workflow to create a run and follow its steps.</p><button onClick={()=>setSection('workflows')}>Browse workflows</button></div>:<RunBoard runs={runs} workflows={items} onWorkflowSelect={id=>{setSection('workflows');openWorkflow(id);}} renderRun={r=>{const workflow=items.find(w=>w.id===r.workflowId),intent=hubStarts.current.intent(r.workflowId);return <RunCard key={r.id} run={r} workflow={workflow} busy={busy} canExecute={me.permissions.includes(r.workflowId)} canManageWorkflow={Boolean(workflow&&manages(workflow.site))} onWorkflowSelect={id=>{setSection('workflows');openWorkflow(id);}} resumeWorkflow={resumeWorkflow} intent={intent} runAgain={()=>runAgain(workflow,intent)} update={(body)=>run(async()=>{await api('runs/update',{...body,runId:r.id,workflowId:r.workflowId,revision:r.revision});await load();},'runs')}/>;}} />}</section>}
  {section==='sites'&&<div className="site-grid">{visibleSites.map(s=><article key={s}><div className="site-title"><span className="site-icon"><Globe size={20}/></span><h2>{s==='roles'?'Roles authority':s[0].toUpperCase()+s.slice(1)}</h2>{s==='roles'&&<ShieldCheck size={19}/>}</div><p>{s==='roles'?'Top-level authority for workflow administration and permissions.':'Source controls and source permissions stay with this website.'}</p><div className="site-meta"><span>{items.filter(w=>w.site===s).length} workflows</span><Badge>{siteStatus(s,sources)}</Badge></div><div className="site-links"><button onClick={()=>{setSite(s);setSection('workflows');}}>View workflows</button><a href={siteUrl(s)} target="_blank" rel="noreferrer">Open website <ArrowUpRight size={15}/></a></div></article>)}</div>}
  {section==='roles'&&<div className="project-role-list">{projectRoles.length===0?<div className="empty"><ShieldCheck size={30}/><h2>No project-role overview available</h2><p>Project administrators and Bittrees partners can inspect the role definitions in their approved scope.</p></div>:projectRoles.map(project=><article className="run-card" key={project.project}><h2>{project.project}.bittrees.org</h2><p className="help">{project.canManage?'Project workflow administration':'Project role visibility'}</p>{project.canManage&&<a href={'https://roles.bittrees.org/role-management?project='+encodeURIComponent(project.project)}>Manage roles</a>}<p><a href={project.catalogUrl}>Current roles and assignments in Roles</a></p><h3>Workflow responsibilities</h3><p className="help">A role can support multiple workflows. Assignments and execution access come from the approved Roles policy.</p><div className="project-role-grid">{project.roles.map(r=><div key={r.resource}><strong>{r.name}</strong><a href={r.workflowUrl}>{r.workflowCount} linked workflow{r.workflowCount===1?'':'s'}</a><ul>{r.workflows.map(w=><li key={w.id}>{w.name}</li>)}</ul><small>{r.resource}</small></div>)}</div><h3>Approved workflow roles</h3><p className="help">Roles policy revision {project.policyRevision} · Refreshes every 30 seconds</p>{project.policyRoles.length?<div className="table-wrap"><table><thead><tr><th>Role</th><th>Members</th><th>Assignments</th></tr></thead><tbody>{project.policyRoles.map(r=><tr key={r.id}><td>{r.id}</td><td>{r.memberCount}</td><td>{r.assignmentCount}</td></tr>)}</tbody></table></div>:<p>No project-specific workflow roles are approved yet.</p>}</article>)}</div>}
  <footer><span>Bittrees Workflows</span><span>Roles → permissions → workflows → steps</span><a href="https://index.bittrees.org">Bittrees directory <ArrowUpRight size={13}/></a></footer></div></main>
@@ -294,7 +329,7 @@ useSharedSignIn(me?.identity || null, loaded&&!authorityError);
  <p>Research progress {freshness(active.progress.measuredAt)} · Measured {localTime(active.progress.measuredAt)}{active.progress.crmCheckedAt&&<>. CRM checked {localTime(active.progress.crmCheckedAt)}</>}.</p></section>}
  <div className="process-heading"><h3>The process</h3><span>{active.steps.length} steps</span></div><ol className="steps">{active.steps.map((s,i)=><li key={i}><span className="step-number">{i+1}</span><div><h4>{s.title}</h4><p>{s.description}</p><div><Badge kind={s.mode}>{s.mode==='automated'?<Bot size={12}/>:<Users size={12}/>} {s.mode==='automated'?'Automated step':'Human step'}</Badge><span className="step-role">{s.role}</span></div></div></li>)}</ol><details className="evidence"><summary>Definition source and coverage</summary><p>{active.evidence}</p><p>{active.sourceSync?'Synced from '+active.site+'. Last checked '+localTime(active.sourceSync.checkedAt)+'. '+(active.sourceSync.visibility==='owner'?'Visible only to its owner.':'Visible to authorized project and ecosystem roles.'):'Reviewed process definition. Source execution receipts remain at their source.'}</p>{active.sourceSync&&<p>Source ID: {active.sourceSync.sourceId}</p>}<p>Definition revision {active.revision}</p></details>{active.adapter==='local-ai'&&!me.deviceWorkerEnabled&&<p className="control-note">Local AI execution needs approval before this workflow can run.</p>}{active.adapter==='local-ai'&&me.deviceWorkerEnabled&&<DeviceConnection key={JSON.stringify([me.identity,active.id])} identity={me.identity} api={api} workflow={active} onSelect={setDeviceConnection} onBusyChange={setDeviceBusy}/>}{actionError&&<p className="form-error" role="alert">{actionError}</p>}
  <WorkflowControls workflow={active} busy={busy||deviceBusy} deviceWorkerEnabled={me.deviceWorkerEnabled}
-  start={()=>requestStart(active)}
+  intent={drawerIntent} start={()=>requestStart(active,drawerIntent)}
   change={()=>needAdmin(()=>statusChange(active,active.status==='paused'?'active':'paused'),active.site)}
   remove={()=>{if(manages(active.site)){setRemoveId(active.id);setActionError('');}else viewAuthority('remove')}}/>
  </Dialog>}
@@ -305,7 +340,7 @@ useSharedSignIn(me?.identity || null, loaded&&!authorityError);
   try{await api('workflows/create',{workflow:w});}
   catch(e){if(e.status===400&&e.issues?.length)return validationFailed(e.issues);throw e;}
   setModal(null);setNotice('Workflow added to the registry.');await load();
- },'modal')}/>:modal==='run-visibility'?<><p><a href="https://roles.bittrees.org/authority" target="_blank" rel="noreferrer">Request run-history access in Roles <ArrowUpRight size={14}/></a></p><div className="modal-actions"><button onClick={closeModal}>Cancel</button><button className="primary" disabled={busy||!startTarget} onClick={()=>beginWorkflow(startTarget)}>Start run</button></div></>:null}{(actionError||error)&&<p className="form-error" role="alert">{actionError||error}</p>}</Dialog>}
+ },'modal')}/>:modal==='run-visibility'?<><p><a href="https://roles.bittrees.org/authority" target="_blank" rel="noreferrer">Request run-history access in Roles <ArrowUpRight size={14}/></a></p><div className="modal-actions"><button onClick={closeModal}>Cancel</button><button className="primary" disabled={busy||!startTarget} onClick={()=>beginWorkflow(startTarget.w,'drawer',startTarget.intent)}>{startLabel(startTarget?.intent,'Start run')}</button></div></>:null}{(actionError||error)&&<p className="form-error" role="alert">{actionError||error}</p>}</Dialog>}
  {remove&&<Dialog busy={busy} title="Remove this workflow?" close={closeRemove}
    description={<><strong>{remove.name}</strong> will leave the registry. Its run history remains available, and any open hub runs will be cancelled. Source workflows continue at their source.</>}>
  {actionError&&<p className="form-error" role="alert">{actionError}</p>}<div className="modal-actions"><button onClick={()=>closeRemove()}>Keep workflow</button><button className="danger-fill" disabled={busy} onClick={()=>run(()=>statusChange(remove,'removed'),'modal')}>Remove workflow</button></div></Dialog>}
@@ -414,7 +449,7 @@ function CrmNoteReview({review,busy,approve}){
    <button className="primary" disabled={busy||!confirmed} onClick={approve}>Approve and queue</button>
  </section>;
 }
-function RunCard({run:r,workflow,busy,update,canExecute,onWorkflowSelect,canManageWorkflow,resumeWorkflow,runAgain}) {
+function RunCard({run:r,workflow,busy,update,canExecute,onWorkflowSelect,canManageWorkflow,resumeWorkflow,runAgain,intent}) {
  const [note,setNote]=useState(''),[confirmation,setConfirmation]=useState(null);
  const next=r.steps.findIndex(s=>s.status!=='completed');
  const workflowActive=workflow?.status==='active', governed=r.manualCompletion===false;
@@ -435,7 +470,7 @@ function RunCard({run:r,workflow,busy,update,canExecute,onWorkflowSelect,canMana
   {r.proposal&&<div className="control-note"><strong>{r.status==='paused'?'Briefing follow-up proposal — awaiting review':'Briefing follow-up review'}</strong><p>{r.source?.title}</p><p>{r.signal}</p><a href={r.source?.briefingUrl} target="_blank" rel="noreferrer">Read the source briefing</a><p>IPFS: {r.source?.cid}</p><p>Generated text is untrusted evidence. Accepting starts human review only.</p></div>}
   <ol className="steps">{r.steps.map((s,i)=><li key={i}><span className={'step-number '+s.status}>{s.status==='completed'?<Check size={16}/>:i+1}</span><div><h4>{s.title}</h4><p>{s.note||s.description}</p><small>{s.role} · {s.status}</small>{canComplete&&i===next&&s.mode==='human'&&<div className="complete-step"><label>Completion note or evidence<input value={note} onChange={e=>setNote(e.target.value)} maxLength={2000} placeholder="Record the completed work or evidence link"/></label><button className="primary" disabled={busy||note.trim().length<3} onClick={confirmComplete}><Check size={15}/> {r.correction&&i===2?"Approve publication":"Complete step"}</button></div>}</div></li>)}</ol>
   {canExecute&&['running','paused'].includes(r.status)&&<div className="run-actions">{canPause&&<button disabled={busy} onClick={()=>update({action:'pause'})}><Pause size={15}/> Pause run</button>}{canResume&&<button disabled={busy} onClick={()=>update({action:'resume'})}><Play size={15}/> {r.proposal?'Accept for review':'Resume run'}</button>}{canCancel&&<button className="danger" disabled={busy} onClick={confirmCancel}>Cancel run</button>}</div>}
-  {r.kind==='automated'&&r.status==='failed'&&canExecute&&workflowActive&&workflow?.control==='hub'&&<div className="run-actions"><button className="primary" disabled={busy} onClick={runAgain}><RefreshCw size={15}/> Run again</button></div>}
+  {r.kind==='automated'&&r.status==='failed'&&canExecute&&workflowActive&&workflow?.control==='hub'&&<div className="run-actions"><button className="primary" disabled={busy} onClick={runAgain}><RefreshCw size={15}/> {startLabel(intent,'Run again')}</button></div>}
   {r.deviceReceipts?.length>0&&<details><summary>Local AI execution and evidence</summary>{r.deviceReceipts.map(j=><section key={j.id}><h4>Step {j.step_index+1} · {j.state}</h4><p>{j.attempts} attempts{j.state==='running'&&j.attempts>=5&&Date.parse(j.lease_until)<=Date.now()?' · Retry limit reached; review this run.':''}</p>{j.evidence&&<><p>{j.evidence.model} · {j.completed_at}</p><pre style={{whiteSpace:'pre-wrap'}}>{j.evidence.output}</pre><small>Evidence {j.evidence_hash} · Instruction {j.evidence.inputHash}</small></>}</section>)}</details>}
   <small className="run-reference">Run {r.id}</small>
  </article>
