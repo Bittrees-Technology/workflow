@@ -11,7 +11,7 @@ import React,{useState,useEffect,useRef} from 'react';import {createRoot} from '
 import {productLinks} from './product-links.mjs';
 import {LayoutGrid,ChevronDown,Workflow,ShieldCheck,Globe,Activity,Plus,Search,ChevronRight,ArrowUpRight,Play,Pause,Users,Bot,X,Check,ExternalLink,Trash2,RefreshCw,Wallet,Download,Layers,Link,Clock,LogOut,AlertCircle} from 'lucide-react';
 import {createSiweMessage} from 'viem/siwe';import {siteUrl,sites} from '../lib/sites.mjs';import './style.css';
-async function api(path,body){const r=await fetch('/api/'+path,{cache:'no-store',method:body===undefined?'GET':'POST',headers:body===undefined?{}:{'Content-Type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)});const data=await r.json();if(!r.ok)throw Object.assign(Error(data.error||'Unable to complete request.'),{status:r.status,roles:data.roles,issues:data.issues,path});return data;}
+async function api(path,body,readHeaders={}){const r=await fetch('/api/'+path,{cache:'no-store',method:body===undefined?'GET':'POST',headers:body===undefined?readHeaders:{'Content-Type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)});const data=await r.json();if(!r.ok)throw Object.assign(Error(data.error||'Unable to complete request.'),{status:r.status,roles:data.roles,issues:data.issues,path});return data;}
 const short=a=>a.slice(0,6)+'…'+a.slice(-4);
 function save(name,data){const u=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=u;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(u),1000);}
 const Badge=({kind,children})=><span className={'badge '+(kind||'')}>{children}</span>;
@@ -147,7 +147,7 @@ function siteStatus(site,sources){
  return site==='roles'?'Policy connected':'Reviewed handoff';
 }
 function startLabel(intent,fallback){
- return intent?.acknowledged?'Start another run':intent?'Retry start':fallback;
+ return intent?.recovery?'Check previous start':intent?.acknowledged?'Start another run':intent?'Retry start':fallback;
 }
 function WorkflowControls({workflow:w,busy,deviceWorkerEnabled,start,intent,change,remove}){
  const source=w.control==='source', paused=w.status==='paused';
@@ -170,7 +170,7 @@ function App(){
  const [sources,setSources]=useState([]),[items,setItems]=useState([]),[me,setMe]=useState(null),[runs,setRuns]=useState([]),[projectRoles,setProjectRoles]=useState([]),[loaded,setLoaded]=useState(false),[error,setError]=useState(''),[workspaceError,setWorkspaceError]=useState(''),[runsError,setRunsError]=useState(''),[actionError,setActionError]=useState(''),[lastLoadedAt,setLastLoadedAt]=useState(null),[notice,setNotice]=useState(''),[busy,setBusy]=useState(false),[section,setSection]=useState(new URLSearchParams(location.search).has('run')?'runs':'workflows'),[type,setType]=useState('all'),[role,setRole]=useState(new URLSearchParams(location.search).get('role')||''),[site,setSite]=useState(new URLSearchParams(location.search).get('site')||''),[query,setQuery]=useState(''),[status,setStatus]=useState('all'),[sort,setSort]=useState('name'),[selected,setSelected]=useState(null),[modal,setModal]=useState(null),[removeId,setRemoveId]=useState(null),[startTarget,setStartTarget]=useState(null);
 useSharedSignIn(me?.identity || null, loaded&&!authorityError);
  const walletChanged=useRef(false),workspaceRequest=useRef(0),hubStarts=useRef(null);
- if(!hubStarts.current)hubStarts.current=createHubStartIntents();
+ if(!hubStarts.current)hubStarts.current=createHubStartIntents(undefined,()=>window.sessionStorage);
  function invalidateHubSession(){hubStarts.current.invalidate();workspaceRequest.current++;}
  const clearPrivate=()=>{setSources([]);setItems([]);setRuns([]);setProjectRoles([]);setSelected(null);};
  function clearActions(){
@@ -191,6 +191,7 @@ useSharedSignIn(me?.identity || null, loaded&&!authorityError);
    setMe(m);setLoaded(true);
    if(!m?.identity||lockReason(m)){clearPrivate();clearActions();return {m};}
    setItems(c.workflows);setSources(c.sources||[]);setProjectRoles(c.projectRoles||[]);setRuns(c.runs||[]);
+   for(const w of c.workflows)if(m.permissions.includes(w.id))hubStarts.current.restore(w);
    hubStarts.current.refreshed(acknowledged,m.canReadRuns?c.runs||[]:[]);
    return {c,m};
   }catch(e){
@@ -225,10 +226,22 @@ useSharedSignIn(me?.identity || null, loaded&&!authorityError);
   if(!w||busy)return;
   if(!me?.identity){setModal('login');return;}
   if(!me.permissions.includes(w.id)){viewAuthority('execute');return;}
+  if(intent?.recovery){
+   const {entry}=intent,request=workspaceRequest.current;
+   const current=()=>hubStarts.current.current(entry);
+   setModal(null);setStartTarget(null);
+   void run(async()=>{
+    const result=await hubStarts.current.recover(entry,headers=>api('runs/start-status',undefined,headers),
+     ()=>request===workspaceRequest.current);
+    if(!result||!current())return;
+    setSelected(null);setSection('runs');setNotice('Previous start confirmed. No new run was requested.');
+   },target,current);
+   return;
+  }
   const report=message=>target==='runs'?setRunsError(message):setActionError(message);
   if(w.adapter==='local-ai'&&!deviceConnection){report('Choose an approved local device in this workflow before starting.');return;}
   let entry;
-  try{entry=hubStarts.current.acquire({identity:me.identity,workflowId:w.id,...(w.adapter==='local-ai'?{connectionId:deviceConnection}:{})},intent?.acknowledged?intent.entry:undefined);}
+  try{entry=hubStarts.current.acquire({identity:me.identity,workflowId:w.id,workflow:w,...(w.adapter==='local-ai'?{connectionId:deviceConnection}:{})},intent?.acknowledged?intent.entry:undefined);}
   catch(e){report(e.message);return;}
   const current=()=>hubStarts.current.current(entry);
   setModal(null);setStartTarget(null);
@@ -244,7 +257,7 @@ useSharedSignIn(me?.identity || null, loaded&&!authorityError);
  function requestStart(w,intent){
   if(!me?.identity){setModal('login');return;}
   if(!me.permissions.includes(w.id)){viewAuthority('execute');return;}
-  if(!me.canReadRuns){setStartTarget({w,intent});setModal('run-visibility');return;}
+  if(!intent?.recovery&&!me.canReadRuns){setStartTarget({w,intent});setModal('run-visibility');return;}
   beginWorkflow(w,'drawer',intent);
  }
  function resumeWorkflow(w){

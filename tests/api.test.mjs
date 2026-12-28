@@ -57,3 +57,73 @@ test('local AI definitions can be prepared while device grants and execution sta
  assert.equal((await db.query('SELECT count(*)::int AS n FROM workflow_device_jobs')).rows[0].n,0);
 });
 test.after(async()=>db.close());
+
+import {startBinding} from '../lib/hub-start-reference.mjs';
+test('exact start status is scoped, history-authorized and read only',async()=>{
+ const w={id:(await call('workflows/create',{workflow:input})).data.id,revision:1};
+ const operationId=randomUUID(),binding=startBinding(actor,w,operationId);
+ const headers={'x-workflow-operation':operationId,'x-workflow-binding':binding};
+ const get=(extra={},opts={})=>call('runs/start-status',undefined,{headers:{...headers,...extra},...opts});
+ const missing=await get();
+ assert.equal(missing.status,404);
+ assert.equal((await get({},{cookie:''})).status,401);
+ assert.equal((await call('runs/start-status',{})).status,405);
+ const post={workflowId:w.id,operationId,binding};
+ assert.equal((await call('runs/start',{...post,binding:startBinding(actor,{...w,revision:2},operationId)})).status,409);
+ const start=await call('runs/start',post);
+ assert.equal(start.status,200);
+ const snapshot=async()=>[definitionReads,probeCount,(await db.query('SELECT count(*)::int AS runs,(SELECT count(*) FROM workflow_events) AS events,(SELECT sum(count) FROM workflow_rate_limits) AS writes FROM workflow_runs')).rows[0]];
+ const before=await snapshot();
+ for(let i=0;i<2;i++){
+  const r=await get();
+  assert.equal(r.status,200);assert.equal(r.headers['Cache-Control'],'no-store');
+  assert.deepEqual(r.data,{id:start.data.id,workflowId:w.id,operationId,binding});
+ }
+ const denied=async(...args)=>{const r=await get(...args);assert.equal(r.status,404);assert.deepEqual(r.data,missing.data);};
+ await denied({'x-workflow-operation':randomUUID()});
+ await denied({'x-workflow-binding':startBinding(actor,{...w,id:'other'},operationId)});
+ await denied({'x-workflow-binding':startBinding(actor,{...w,revision:2},operationId)});
+ await denied({'x-workflow-binding':startBinding(actor,w,operationId,randomUUID())});
+ const other='0x'+'b'.repeat(40);
+ await db.query("INSERT INTO workflow_sessions VALUES($1,$2,now()+interval '1 hour')",[hash('other-tab'),other]);
+ const setPolicy=document=>db.query('UPDATE roles_authority_policies SET document=$1',[document]);
+ try{
+  await setPolicy({...policy,grants:[...policy.grants,{...policy.grants[0],principal:other}]});
+  await denied({'x-workflow-binding':startBinding(other,w,operationId)},{cookie:'__Host-workflow=other-tab'});
+  for(const actions of [['workflow.execute'],['workflow.history.read','workflow.read']]){
+   await setPolicy({...policy,roles:[{...policy.roles[0],actions}],grants:[{...policy.grants[0],resources:[w.id]}]});
+   await denied();
+  }
+  await setPolicy({...policy,suspensions:[{scope:'workflow',principal:actor}]});
+  await denied();
+ }finally{await setPolicy(policy);}
+ await db.query('UPDATE workflow_definitions SET revision=2 WHERE id=$1',[w.id]);
+ await denied();await denied({'x-workflow-binding':startBinding(actor,{...w,revision:2},operationId)});
+ assert.deepEqual(await snapshot(),before);
+});
+test('start status requires the exact original step-zero device and current owner',async()=>{
+ const w={id:randomUUID(),revision:1,adapter:'local-ai'};
+ const id=randomUUID(),op=randomUUID(),device=randomUUID();
+ const get=(connection=device)=>call('runs/start-status',undefined,{headers:{
+  'x-workflow-operation':op,'x-workflow-binding':startBinding(actor,w,op,connection)}});
+ await db.query('INSERT INTO workflow_definitions(id,document) VALUES($1,$2)',[w.id,{...input,adapter:w.adapter,kind:'automated'}]);
+ await db.query('INSERT INTO workflow_runs(id,workflow_id,actor,operation_id,document) VALUES($1,$2,$3,$4,$5)',[id,w.id,actor,op,{executor:w.adapter,definitionRevision:1}]);
+ await db.query("INSERT INTO workflow_devices(id,owner,workflow_id,principal,tenant,workspace,label) VALUES($1,$2,$3,'fixture','fixture','fixture','fixture')",[device,actor,w.id]);
+ await db.query('INSERT INTO workflow_device_jobs(id,run_id,connection_id,step_index) VALUES($1,$2,$3,0)',[randomUUID(),id,device]);
+ assert.equal((await get()).status,404);
+ // Only this disposable Node test process. No worker, action or credential.
+ const env={WORKFLOW_DEVICE_WORKER_ENABLED:'1',WORKFLOW_MCP_DEVICE_TOKEN:'x'.repeat(32),ROLES_MCP_DECISION_PUBLIC_KEY:'synthetic'};
+ const saved=Object.keys(env).map(key=>[key,process.env[key]]);
+ try{
+  Object.assign(process.env,env);
+  assert.equal((await get()).data.id,id);
+  assert.equal((await get(randomUUID())).status,404);
+  for(const change of ["owner='other'","revoked_at=now()","expires_at=now()-interval '1 hour'"]){
+   await db.query('UPDATE workflow_devices SET '+change+' WHERE id=$1',[device]);
+   assert.equal((await get()).status,404);
+   await db.query('UPDATE workflow_devices SET owner=$2,revoked_at=NULL,expires_at=NULL WHERE id=$1',[device,actor]);
+  }
+  await db.query("UPDATE workflow_runs SET document=document||'{\"workId\":\"private\"}'::jsonb WHERE id=$1",[id]);
+  assert.equal((await get()).status,404);
+ }finally{for(const [key,value] of saved)if(value===undefined)delete process.env[key];else process.env[key]=value;}
+});

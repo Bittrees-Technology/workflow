@@ -89,3 +89,37 @@ test('ambiguous start replies hold the original intent until an explicit same-de
   assert.deepEqual(posts,[entry.body,entry.body]);assert.equal(entry.result.id,runA);
  }
 });
+
+test('tab recovery cannot post, outlive its session or disclose the selected device',async()=>{
+ const data=new Map(),storage=()=>({getItem:k=>data.get(k)??null,setItem:(k,v)=>data.set(k,v)});
+ const workflow={id:scope.workflowId,control:'hub',revision:1,adapter:'local-ai'};
+ function page(){
+  const p=createHubStartIntents(()=>runB,storage);p.identify(scope.identity);p.restore(workflow);return p;
+ }
+ const a=page(),start=a.acquire({...scope,workflow,connectionId:'private-device'});
+ await assert.rejects(a.send(start,()=>{throw Error('lost');}),/lost/);
+ const saved=JSON.stringify([...data]);
+ for(const raw of [scope.identity,scope.workflowId,'private-device'])assert.ok(!saved.includes(raw));
+ const b=page(),entry=b.intent(workflow.id).entry;
+ assert.throws(()=>b.acquire({...scope,workflow}),/could not be verified/);
+ await assert.rejects(b.send(entry,()=>assert.fail('automatic POST')),/could not be verified/);
+ const result={id:runA,workflowId:workflow.id,operationId:runB,binding:start.body.binding};
+ await b.recover(entry,async()=>{b.invalidate();return result;},()=>true);
+ assert.deepEqual(b.acknowledged(),[]);
+ assert.equal(JSON.stringify([...data]),saved);
+ const c=page(),restored=c.intent(workflow.id).entry;
+ let active=true;
+ await c.recover(restored,async()=>{active=false;return result;},()=>active);
+ assert.deepEqual(c.acknowledged(),[]);
+ await c.recover(restored,async()=>result,()=>true);
+ assert.equal(c.acknowledged()[0].result.id,runA);
+});
+test('unreadable or unwritable tab markers prevent a new submission',()=>{
+ const workflow={id:scope.workflowId,control:'hub',revision:1};
+ for(const value of ['not-json','{}',null]){
+  const store=createHubStartIntents(()=>runB,()=>({getItem:()=>value,setItem:()=>{throw Error('quota');}}));
+  store.identify(scope.identity);
+  assert.throws(()=>store.acquire({...scope,workflow}),/could not be verified|Could not save/);
+  assert.equal(store.acknowledged().length,0);
+ }
+});

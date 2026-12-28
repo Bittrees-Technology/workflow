@@ -36,7 +36,7 @@ async function fixture({wallet=false,run=false,history='normal'}={}){
  const limited=history==='other'||history==='cap';
  if(history!=='normal')me.admin=false;
  if(history==='none')me.canReadRuns=false;
- const f={page,context,me,row:id=>row(workflow,id),methods:[],posts:[],effects:new Map(),reads:0,workspace:null,start:null,wallet:null};
+ const f={page,context,me,lookups:[],row:id=>row(workflow,id),methods:[],posts:[],effects:new Map(),reads:0,workspace:null,start:null,wallet:null};
  f.data=()=>({me:{...me},workflows:limited?[workflow,other]:[workflow],sources:[],projectRoles:[],runs:limited?Array.from({length:history==='cap'?100:1},()=>row(other)):run?[failed]:[]});
  // Block every non-loopback request, including shared-session handoffs.
  await context.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
@@ -45,6 +45,13 @@ async function fixture({wallet=false,run=false,history='normal'}={}){
   const req=route.request(),path=new URL(req.url()).pathname.slice(5);let response;
   f.methods.push([path,req.method()]);
   if(path==='workspace'){f.reads++;response=await f.workspace?.()||{status:200,json:f.data()};}
+  else if(path==='runs/start-status'){
+   const operationId=req.headers()['x-workflow-operation'],binding=req.headers()['x-workflow-binding'];
+   f.lookups.push({operationId,binding});
+   const id=f.effects.get(operationId)?.id;
+   const result={id,workflowId:workflow.id,operationId,binding};
+   response=await f.lookup?.(result)||{status:200,json:result};
+  }
   else if(path==='runs/start'){
    const body=req.postDataJSON();f.posts.push(body);
    if(!f.effects.has(body.operationId))f.effects.set(body.operationId,{id:randomUUID(),notice:'Start confirmed by the fixture.'});
@@ -82,6 +89,42 @@ try{
   assert.equal(f.posts.length,2);assert.equal(f.effects.size,1);assert.deepEqual(f.posts[0],f.posts[1]);
   await f.checkStatus();assert.equal(f.posts.length,2);
   await f.open();await f.button('Start another run').click();await expect.poll(()=>f.effects.size).toBe(2);assert.notEqual(f.posts[2].operationId,f.posts[0].operationId);
+ });
+ async function loseAndReload(f){
+  f.start=()=>({abort:true});
+  await f.open();await f.button().click();await expect(f.button('Retry start')).toBeEnabled();
+  f.start=null;
+  await f.page.reload();await f.open();await expect(f.button('Check previous start')).toBeEnabled();
+  assert.equal(f.posts.length,1);assert.equal(f.lookups.length,0);
+ }
+ await check('reload after lost ACK resolves original operation by GET only',{history:'cap'},async f=>{
+  await loseAndReload(f);
+  const {operationId,binding}=f.posts[0],id=f.effects.get(operationId).id;
+  const stored=await f.page.evaluate(()=>Object.entries(sessionStorage).filter(([k])=>k.startsWith('workflow.hub.')));
+  assert.equal(stored.length,1);assert.deepEqual(JSON.parse(stored[0][1]),{operationId,binding});
+  assert.ok(!JSON.stringify(stored).includes(f.me.identity));
+  const before=f.methods.length;
+  await f.button('Check previous start').click();await expect(f.reference()).toContainText(id);
+  assert.deepEqual(f.methods.slice(before),[['runs/start-status','GET']]);
+  assert.deepEqual(f.lookups,[{operationId,binding}]);assert.equal(f.effects.size,1);
+  await f.open();await f.button('Start another run').click();await expect.poll(()=>f.effects.size).toBe(2);
+  assert.notEqual(f.posts[1].operationId,operationId);
+ });
+ await check('reload holds unavailable, denied and contradictory evidence without POST',{},async f=>{
+  await loseAndReload(f);
+  for(const lookup of [()=>({status:404,json:{error:'No verified match'}}),
+   ...[{operationId:randomUUID()},{workflowId:'other'},{binding:'wrong'},{id:'invalid'}].map(change=>r=>({status:200,json:{...r,...change}}))]){
+   f.lookup=lookup;
+   const count=f.lookups.length;
+   await f.button('Check previous start').click();await expect.poll(()=>f.lookups.length).toBe(count+1);
+   await expect(f.button('Check previous start')).toBeEnabled();
+   await expect(f.button('Start another run')).toHaveCount(0);await expect(f.reference()).toHaveCount(0);
+  }
+  assert.equal(f.posts.length,1);assert.equal(f.effects.size,1);
+  assert.ok(f.lookups.every(r=>r.operationId===f.posts[0].operationId));
+  f.me.identity='next@example.invalid';await f.page.reload();await f.open();
+  await expect(f.button()).toBeEnabled();await expect(f.button('Check previous start')).toHaveCount(0);
+  assert.equal(f.posts.length,1);
  });
  for(const failure of ['malformed run ID','wrong workflow']){
   await check(failure+' holds until an explicit same-operation retry',{},async f=>{

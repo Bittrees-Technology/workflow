@@ -30,10 +30,21 @@ invalidate the intent generation. Old start responses cannot change the new
 session's notice, authority error or busy state. Unconfirmed Roles still uses the
 existing locked-workspace UI and server checks.
 
-The map lives in page memory. Closing or reloading the page loses unresolved
-client intent state.
-This patch does not change OwnedWorkflows, server routes, successor dispatch,
-grants, device execution flags or production configuration.
+Before a POST, the tab saves the operation UUID and a correlation digest of
+the actor, workflow, revision, adapter, operation and connection in sessionStorage.
+The key is specific to the actor and workflow. No device ID, user name, CRM
+payload, token or response is saved. Storage failure prevents submission.
+
+After reload, Check previous start uses GET /api/runs/start-status with the
+operation and digest in headers. There is no automatic POST or catalogue scan.
+The server uses the authenticated actor and operation, current Roles checks
+(view, execute and run history), active pinned definition and, for Local AI,
+the original step-zero device with current ownership, expiry and revocation
+checks. A match returns only the run ID, workflow ID, operation ID and digest.
+Missing or inconsistent evidence stays unresolved. Only a confirmed start
+offers Start another run. A tab closed or cleared loses this hint. Other tabs
+and devices do not share an exactly-once guarantee for independently created IDs.
+Owned workflows, governed work, CRM approvals and device dispatch remain separate.
 
 Run the unit and isolated compiled-browser checks with existing dependencies:
 
