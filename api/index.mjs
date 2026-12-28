@@ -1,3 +1,4 @@
+import {startBinding} from '../lib/hub-start-reference.mjs';
 import {admitWorkRun,workAdmissionEnabled} from '../lib/work-admission.mjs';
 import {authenticateWorkRequest,receiveWorkEvent,receiveWorkValidation,workIntakeEnabled} from '../lib/work-intake.mjs';
 import {createFixedPausedCrmConsent,createPrivateNoteHostPorts} from '../lib/private-note-approval.mjs';
@@ -249,6 +250,7 @@ export function createHandler({connect=()=>boundedSql(neon(process.env.DATABASE_
  if(!uuid(b.id)||b.confirmed!==true)throw fail('Confirm the device connection to revoke.');
  const rows=await sql`UPDATE workflow_devices SET revoked_at=coalesce(revoked_at,now()) WHERE id=${b.id}::uuid AND owner=${actor} RETURNING id`;
  if(!rows.length)throw fail('Device not found.',404);return send(200,{revoked:true});}
+ if(route==='runs/start-status'&&req.method!=='GET')return send(405,{error:'Method not allowed.'});
  const {policy:p,context}=await accessSnapshot(sql,actor,{authoritySql,readProjectAdministration:readAdministration});
  // Workspace and catalogue reads consume source-owned metadata. Hub writes select their
  // own record below; session permissions and hub history use hub definitions.
@@ -256,6 +258,31 @@ export function createHandler({connect=()=>boundedSql(neon(process.env.DATABASE_
  const roles=rolesStatus(p,Date.now(),context);
  if(!roles.workflowAuthorityActive&&route!=='authority/proposal'&&!(req.method==='GET'&&['me','workspace'].includes(route))){
   return send(503,{error:'Workflow authority is inactive.',roles});
+ }
+ if(route==='runs/start-status'){
+  // An exact actor/operation probe before any catalogue, history or write path.
+  // Never distinguish a missing run from a mismatched or inaccessible one.
+  const op=req.headers['x-workflow-operation'],binding=req.headers['x-workflow-binding'];
+  const held=()=>send(404,{error:'Previous start could not be verified. No new run was requested.'});
+  if(!uuid(op)||typeof binding!=='string'||!/^0x[0-9a-f]{64}$/.test(binding))return held();
+  const [row]=await sql`SELECT r.id AS run_id,w.id,w.revision,w.document,
+    r.document->'definitionRevision' AS pinned,r.document->>'executor' AS executor,
+    d.id AS connection_id
+   FROM workflow_runs r JOIN workflow_definitions w ON w.id=r.workflow_id
+   LEFT JOIN workflow_device_jobs j ON j.run_id=r.id AND j.step_index=0
+   LEFT JOIN workflow_devices d ON d.id=j.connection_id AND d.owner=r.actor
+    AND d.workflow_id=w.id AND d.revoked_at IS NULL AND (d.expires_at IS NULL OR d.expires_at>now())
+   WHERE r.actor=${actor} AND r.operation_id=${op}::uuid AND w.status='active'
+   AND NOT (r.document ?| ARRAY['workId','phase4','crmAssignmentId','crmAssignmentDigest','crmNoteReview','crmCompletionReceipt'])
+   AND ((j.id IS NULL AND NOT (r.document ? 'executor')) OR (d.id IS NOT NULL AND r.document->>'executor'='local-ai'))`;
+  if(!row||row.pinned!==row.revision)return held();
+  const w={...row.document,id:row.id,revision:row.revision};
+  if(w.control!=='hub'||isOwnedWorkflow(w)||!canViewWorkflow(p,context,w)||
+     !canExecute(p,context,w)||!canReadRun(p,context,w))return held();
+  if(w.adapter==='local-ai'?(!row.connection_id||!deviceWorkerEnabled()):!!row.connection_id)return held();
+  const expected=startBinding(actor,w,op,row.connection_id);
+  if(binding!==expected)return held();
+  return send(200,{id:row.run_id,workflowId:w.id,operationId:op,binding:expected});
  }
  const stored=roles.workflowAuthorityActive&&req.method==='GET'&&['me','catalogue','runs','workspace'].includes(route)?(await definitions(sql,true)).filter(w=>!isOwnedWorkflow(w)):[];
  const synced=roles.workflowAuthorityActive&&req.method==='GET'&&['catalogue','workspace'].includes(route)?await sources(context):{workflows:[],sources:[]};
@@ -317,6 +344,9 @@ export function createHandler({connect=()=>boundedSql(neon(process.env.DATABASE_
  if(!rows.length)throw fail('Authority or workflow changed. Refresh before retrying.',409);return send(200,{...rows[0],sourceEffect:'Source schedules and source permissions are unchanged.'});}
  if(route==='runs/start'){
  if(w.control!=='hub')throw fail('Use the source website to trigger this workflow.',409);if(!uuid(b.operationId))throw fail('A stable operation ID is required.');
+ // A hub tab pins its current actor, definition and selected connection.
+ if(Object.hasOwn(b,'binding')&&b.binding!==startBinding(actor,w,b.operationId,w.adapter==='local-ai'?b.connectionId:null))
+  throw fail('Workflow or session changed. Check the original start.',409);
  if(w.adapter==='local-ai'){if(!deviceWorkerEnabled())throw fail('Local AI device execution is not enabled.',503);return send(200,await startDeviceRun(sql,actor,w,{operationId:b.operationId,connectionId:b.connectionId}));}
  const runId=randomUUID(),run={status:'running',name:w.name,kind:w.kind,definitionRevision:w.revision,steps:w.steps.map(s=>({...s,status:'pending'}))};
  const rows=await sql.query(`WITH ${authorityCte}, eligible AS (SELECT id FROM workflow_definitions WHERE id=$4 AND status='active' AND revision=$8 FOR SHARE), inserted AS (INSERT INTO workflow_runs(id,workflow_id,actor,operation_id,document) SELECT $5::uuid,$4,$1,$6::uuid,$7::jsonb FROM authority,eligible ON CONFLICT(actor,operation_id) DO NOTHING RETURNING id,document,revision), logged AS (INSERT INTO workflow_events(id,actor,action,workflow_id,run_id) SELECT $9::uuid,$1,'run.started',$4,id FROM inserted) SELECT * FROM inserted`,[actor,'workflow.execute',w.id,w.id,runId,b.operationId,JSON.stringify(run),w.revision,randomUUID()]);
