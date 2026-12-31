@@ -275,6 +275,24 @@ export function createHandler({connect=()=>boundedSql(neon(process.env.DATABASE_
    WHERE r.actor=${actor} AND r.operation_id=${op}::uuid AND w.status='active'
    AND NOT (r.document ?| ARRAY['workId','phase4','crmAssignmentId','crmAssignmentDigest','crmNoteReview','crmCompletionReceipt'])
    AND ((j.id IS NULL AND NOT (r.document ? 'executor')) OR (d.id IS NOT NULL AND r.document->>'executor'='local-ai'))`;
+  // A normal miss remains opaque. Review a proposed exact retry separately.
+  const id=req.headers['x-review-workflow'],device=req.headers['x-review-connection']??null;
+  if(!row&&typeof id==='string'&&/^[a-zA-Z0-9._:-]{1,128}$/.test(id)){
+   if(device!==null&&!uuid(device))return held();
+   const [def]=await sql`SELECT w.document,w.revision FROM workflow_definitions w
+    WHERE w.id=${id} AND w.status='active'
+    AND NOT EXISTS(SELECT 1 FROM workflow_runs WHERE actor=${actor} AND operation_id=${op}::uuid)
+    AND (${device}::uuid IS NULL OR EXISTS(SELECT 1 FROM workflow_devices d
+     WHERE d.id=${device}::uuid AND d.owner=${actor} AND d.workflow_id=w.id
+     AND d.revoked_at IS NULL AND (d.expires_at IS NULL OR d.expires_at>clock_timestamp())))`;
+   if(!def)return held();
+   const w={...def.document,id,revision:def.revision};
+   if(w.control!=='hub'||isOwnedWorkflow(w)||!canViewWorkflow(p,context,w)||
+      !canExecute(p,context,w)||!canReadRun(p,context,w)||
+      (w.adapter==='local-ai'?(!device||!deviceWorkerEnabled()):device!==null)||
+      startBinding(actor,w,op,device)!==binding)return held();
+   return send(200,{reviewOnly:true,workflowId:id,operationId:op,binding});
+  }
   if(!row||row.pinned!==row.revision)return held();
   const w={...row.document,id:row.id,revision:row.revision};
   if(w.control!=='hub'||isOwnedWorkflow(w)||!canViewWorkflow(p,context,w)||
@@ -347,9 +365,17 @@ export function createHandler({connect=()=>boundedSql(neon(process.env.DATABASE_
  // A hub tab pins its current actor, definition and selected connection.
  if(Object.hasOwn(b,'binding')&&b.binding!==startBinding(actor,w,b.operationId,w.adapter==='local-ai'?b.connectionId:null))
   throw fail('Workflow or session changed. Check the original start.',409);
- if(w.adapter==='local-ai'){if(!deviceWorkerEnabled())throw fail('Local AI device execution is not enabled.',503);return send(200,await startDeviceRun(sql,actor,w,{operationId:b.operationId,connectionId:b.connectionId}));}
+ if(b.reviewedRetry===true&&(!b.binding||w.status!=='active'||!canExecute(p,context,w)||!canReadRun(p,context,w)))
+  throw fail('Previous start is unavailable.',404);
+ if(w.adapter==='local-ai'){
+  if(!deviceWorkerEnabled())throw fail('Local AI device execution is not enabled.',503);
+  const started=await startDeviceRun(sql,actor,w,{operationId:b.operationId,connectionId:b.connectionId});
+  if(b.reviewedRetry===true&&started.replayed)throw fail('Check the original start.',409);
+  return send(200,started);
+ }
  const runId=randomUUID(),run={status:'running',name:w.name,kind:w.kind,definitionRevision:w.revision,steps:w.steps.map(s=>({...s,status:'pending'}))};
  const rows=await sql.query(`WITH ${authorityCte}, eligible AS (SELECT id FROM workflow_definitions WHERE id=$4 AND status='active' AND revision=$8 FOR SHARE), inserted AS (INSERT INTO workflow_runs(id,workflow_id,actor,operation_id,document) SELECT $5::uuid,$4,$1,$6::uuid,$7::jsonb FROM authority,eligible ON CONFLICT(actor,operation_id) DO NOTHING RETURNING id,document,revision), logged AS (INSERT INTO workflow_events(id,actor,action,workflow_id,run_id) SELECT $9::uuid,$1,'run.started',$4,id FROM inserted) SELECT * FROM inserted`,[actor,'workflow.execute',w.id,w.id,runId,b.operationId,JSON.stringify(run),w.revision,randomUUID()]);
+ if(!rows.length&&b.reviewedRetry===true)throw fail('Check the original start.',409);
  if(!rows.length){const [old]=await sql`SELECT id,workflow_id FROM workflow_runs WHERE actor=${actor} AND operation_id=${b.operationId}`;const fresh=await accessSnapshot(sql,actor,{authoritySql,readProjectAdministration:readAdministration});if(old&&old.workflow_id===w.id&&canExecute(fresh.policy,fresh.context,w))return send(200,{id:old.id,replayed:true});throw fail('Authority or workflow changed; refresh before starting.',409);}
  if(w.kind==='automated'){
  let result;try{const r=await fetcher('https://roles.bittrees.org/api/health',{signal:AbortSignal.timeout(10000),redirect:'error'});const data=await r.json();const health=rolesHealthResult(r,data);result={...run,status:health.healthy?'completed':'failed',steps:run.steps.map(s=>({...s,status:health.healthy?'completed':'failed',note:health.note,completedAt:new Date().toISOString()}))};}catch{result={...run,status:'failed',steps:run.steps.map(s=>({...s,status:'failed',note:'Roles did not confirm availability. Retry with a new run.'}))};}

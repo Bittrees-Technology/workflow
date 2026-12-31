@@ -50,7 +50,7 @@ async function fixture({wallet=false,run=false,history='normal'}={}){
    f.lookups.push({operationId,binding});
    const id=f.effects.get(operationId)?.id;
    const result={id,workflowId:workflow.id,operationId,binding};
-   response=await f.lookup?.(result)||{status:200,json:result};
+   response=await f.lookup?.(result,req.headers())||{status:200,json:result};
   }
   else if(path==='runs/start'){
    const body=req.postDataJSON();f.posts.push(body);
@@ -90,6 +90,64 @@ try{
   await f.checkStatus();assert.equal(f.posts.length,2);
   await f.open();await f.button('Start another run').click();await expect.poll(()=>f.effects.size).toBe(2);assert.notEqual(f.posts[2].operationId,f.posts[0].operationId);
  });
+ // Interrupt the real button after the first tab write, before the
+ // pre-transport marker can be consumed. A reload restores normal storage.
+ async function prepareAndReload(f){
+  await f.open();
+  await f.page.evaluate(()=>{
+   const set=Storage.prototype.setItem;
+   Storage.prototype.setItem=function(key,value){
+    if(this===sessionStorage&&key.startsWith('workflow.hub.')&&this.getItem(key)!==null)
+     throw Error('Fixture interruption before transmission');
+    return set.call(this,key,value);
+   };
+  });
+  await f.button().click();
+  await expect(f.page.getByText('Fixture interruption before transmission',{exact:true})).toBeVisible();
+  const saved=await f.page.evaluate(()=>JSON.parse(Object.entries(sessionStorage)
+   .find(([k])=>k.startsWith('workflow.hub.'))[1]));
+  assert.equal(saved.prepared,true);
+  await f.page.reload();await f.open();
+  await expect(f.button('Review previous start')).toBeEnabled();
+  assert.equal(f.lookups.length,0);assert.equal(f.posts.length,0);
+  return {operationId:saved.operationId,binding:saved.binding};
+ }
+ for(const outcome of ['confirm','cancel','revoked on second read']){
+  await check('review pre-POST reload: '+outcome,{},async f=>{
+   const original=await prepareAndReload(f);
+   const dialogs=[],scopes=[];
+   f.page.on('dialog',async dialog=>{
+    dialogs.push(dialog.message());
+    if(outcome==='cancel')await dialog.dismiss();else await dialog.accept();
+   });
+   f.lookup=({id,workflowId,operationId,binding},headers)=>{
+    scopes.push(headers['x-review-workflow']??null);
+    if(outcome==='revoked on second read'&&scopes.length===2)
+     return {status:404,json:{error:'No verified match'}};
+    if(!id)return {status:200,json:{reviewOnly:true,workflowId,operationId,binding}};
+   };
+   const offset=f.methods.length;
+   await f.button('Review previous start').click();
+   if(outcome==='confirm'){
+    await expect(f.reference()).toContainText('Start confirmed');
+    assert.deepEqual(f.posts,[{...original,workflowId:'fixture-hub',reviewedRetry:true}]);
+    assert.equal(f.effects.size,1);
+    await expect(f.reference()).toContainText(f.effects.get(original.operationId).id);
+    assert.deepEqual(f.methods.slice(offset),[['runs/start-status','GET'],['runs/start-status','GET'],
+     ['runs/start','POST'],['runs/start-status','GET']]);
+    assert.deepEqual(scopes,['fixture-hub','fixture-hub',null]);
+   }else{
+    await expect.poll(()=>dialogs.length).toBe(1);
+    await expect(f.button('Review previous start')).toBeEnabled();
+    assert.deepEqual(scopes,outcome==='cancel'?['fixture-hub']:['fixture-hub','fixture-hub']);
+    assert.equal(f.posts.length,0);assert.equal(f.effects.size,0);
+   }
+   assert.equal(dialogs.length,1);
+   assert.match(dialogs[0],/may still be in flight/);
+   assert.ok(dialogs[0].includes(original.operationId)&&dialogs[0].includes(f.me.identity));
+   for(const read of f.lookups)assert.deepEqual(read,original);
+  });
+ }
  async function loseAndReload(f){
   f.start=()=>({abort:true});
   await f.open();await f.button().click();await expect(f.button('Retry start')).toBeEnabled();
