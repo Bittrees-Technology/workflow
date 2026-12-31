@@ -12,6 +12,8 @@ const hash = value => createHash('sha256').update(canonical(value)).digest('hex'
 
 test('explicit Workflows run approval queues one note job under current independent consent', { timeout: 125_000 }, async t => {
   let keys = generateKeyPairSync('ed25519');
+  // Use the fixture's single CRM signer for both issuer and Workflow verification.
+  const crmKeys = generateKeyPairSync('ed25519');
   const policyDigest = 'a'.repeat(64);
   const crmOwnerId = randomUUID();
   const origin = 'https://workflows-fixture.invalid';
@@ -283,6 +285,7 @@ test('explicit Workflows run approval queues one note job under current independ
       // outbound network and no inherited gateway/dataset credential aliases.
       const fixedEndpoint='https://crm.bittrees.org/api/private/workflow-note-consent/paused';
       const crmDatasetBearer='7'.repeat(64);
+      let receiver;
       let peerMode='ok', fixedCalls=0, sourceSignal;
       const fixedFetch = async (url, options) => {
         fixedCalls++;
@@ -292,6 +295,7 @@ test('explicit Workflows run approval queues one note job under current independ
         assert.equal(options.cache,'no-store');
         assert.ok(options.signal instanceof AbortSignal&&!options.signal.aborted);
         sourceSignal=options.signal;
+        if (receiver) return receiver.transport(url, options);
         if(peerMode==='stall'){
           await new Promise(resolve=>setTimeout(resolve,700));
           return new Response(null,{status:503});
@@ -343,7 +347,20 @@ test('explicit Workflows run approval queues one note job under current independ
         await noJob();
       }
       peerMode='ok';
+      if (process.env.WORKFLOW_TEST_CRM_RECEIVER === '1') {
+        const fixture = await import('./fixtures/private-note-receiver.mjs');
+        receiver = await fixture.receiver(t, { pin:privatePin, ownerId:crmOwnerId, bearer:crmDatasetBearer,
+          readBearer:crmSourceBearer, decide, call, crmKeys, rolesKey:env.ROLES_MCP_DECISION_PUBLIC_KEY });
+        assert.equal((await approve()).status, 403, 'unidentified private peer');
+        assert.equal(receiver.readbacks.length, 0);
+        receiver.setPeer('workflow-note-approval');
+        assert.equal((await approve()).status, 403, 'missing selected task consent');
+        await noJob();
+        await receiver.consent('approve');
+        receiver.readbacks.length = 0;
+      }
       const approved = await approve();
+      if (receiver) assert.deepEqual(receiver.readbacks, [['paused',200],['paused',200]]);
       assert.deepEqual(approved, { status: 200, data: { id: runId, queued: true, replayed: false } });
       // Drop the reply and create a fresh handler. Recovery uses the same durable job.
       assert.equal((await read('paused')).status,403,'committed run no longer authorizes paused readback');
@@ -376,6 +393,9 @@ test('explicit Workflows run approval queues one note job under current independ
       await sql`UPDATE roles_authority_head SET revision=2 WHERE singleton=true`;
       assert.equal((await approve()).status,409,'current policy revision must match queued stamp');
       await sql`UPDATE roles_authority_head SET revision=1 WHERE singleton=true`;
+      privateMode = 'wrong-task';
+      assert.equal((await approve()).status, 409, 'changed task pin cannot recover a receipt');
+      privateMode = 'live';
       const extraEvent=randomUUID();
       await sql`INSERT INTO workflow_events(id,actor,action,workflow_id,run_id) VALUES(${extraEvent},${owner},'run.crm-note-approved',${workflowId},${runId})`;
       assert.equal((await approve()).status,409,'ambiguous event journal');
@@ -394,7 +414,71 @@ test('explicit Workflows run approval queues one note job under current independ
         { method: 'PUT', headers: { authorization: 'Bearer ' + token } });
       assert.equal(badCompletion.status, 403);
       assert.equal((await sql`SELECT document FROM workflow_runs WHERE id=${runId}`)[0].document.status, 'running');
-      assert.deepEqual(await sql`SELECT id FROM workflow_runs WHERE id<> ${runId}`, []);
+      const encoded = x => Buffer.from(JSON.stringify(x)).toString('base64url');
+      const assignmentDigest = hash(assignment);
+      const pickup = receiver ? await receiver.verifyPickup(async () => (await read('committed')).data) : undefined;
+      const claim = async (target, proof) => call('task-assignments/' + assignmentId + '/claim',
+        {assignment:target}, {headers:{ authorization:'Bearer '+token, 'idempotency-key':assignmentId,
+          'x-bittrees-connection-id':connectionId, 'x-bittrees-roles-decision':encoded(proof) }});
+      const claimDecision = () => decide('workflow:claim', assignmentId, claimParams(assignmentId));
+      for (const change of [{taskId:randomUUID()}, {taskRevision:3}, {assignmentId:randomUUID()}]) {
+        assert.ok([403,409].includes((await claim({...assignment,...change}, claimDecision())).status));
+      }
+      const request = claimDecision();
+      const leased = await claim(assignment, request);
+      assert.equal(leased.status, 200, JSON.stringify(leased));
+      assert.equal(leased.data.runId, runId);
+      assert.equal(leased.data.assignmentDigest, assignmentDigest);
+      assert.ok([403,409].includes((await claim(assignment, request)).status), 'spent decision');
+      assert.deepEqual(await claim(assignment, claimDecision()), leased, 'fresh authority recovers the original lease');
+      const result = {summary:'Fictional review result'};
+      const resultDigest = hash(result), operationId = randomUUID(), crmOperationId = randomUUID();
+      const fields = {runId, connectionId, assignmentDigest, leaseId:leased.data.leaseId, crmOperationId, resultDigest};
+      const body = {assignment, claim:leased.data, crmOperationId, resultDigest};
+      const proofFor = change => issueCrmProof({kind:'result-receipt',...fields,...change}, Date.now()+5000);
+      const complete = (method, proof, data = body, id = operationId) =>
+        call('task-runs/'+runId+'/completions/'+id, method === 'GET' ? undefined : data, { method, headers:{
+          authorization:'Bearer '+token, 'idempotency-key':id, 'x-bittrees-crm-proof':proof,
+          'x-bittrees-roles-decision':encoded(decide('workflow:complete', id, {
+            tool:'workflow_crm_completion', arguments:{...fields,operationId:id,method},
+          })),
+        }});
+      const pausedProof = issueCrmProof({kind:'workflow-note-consent',originalRunId:runId,tenant,workspace,
+        connectionId,assignmentDigest,destination:'crm-task-note-only'},Date.now()+5000);
+      for (const proof of [pausedProof, ...(pickup ? [pickup] : []),
+        proofFor({assignmentDigest:hash({...assignment,taskRevision:3})}), proofFor({crmOperationId:randomUUID()}),
+        proofFor({leaseId:randomUUID()}), proofFor({resultDigest:hash({})})]) {
+        assert.ok([403,409].includes((await complete('PUT',proof)).status));
+      }
+      const state = async () => (await sql`SELECT id,operation_id,revision,document FROM workflow_runs`);
+      const before = await state();
+      assert.equal(before.length, 1);
+      assert.equal(before[0].document.status, 'running');
+      assert.equal(before[0].document.crmCompletionReceipt, undefined);
+      const jobs = () => sql`SELECT run_id,state,attempts FROM workflow_device_jobs`;
+      assert.deepEqual(await jobs(), [{run_id:runId,state:'running',attempts:1}]);
+      const receipt = receiver ? await receiver.result(leased.data, crmOperationId, result) : proofFor({});
+      assert.equal((await complete('GET', receipt)).status, 409, 'no Workflow completion yet');
+      assert.equal((await complete('PUT', receipt, {...body,assignment:{...assignment,taskId:randomUUID()}})).status, 409);
+      assert.deepEqual(await state(), before);
+      const expected = {status:200,data:{operationId,resultDigest}};
+      assert.deepEqual(await complete('PUT', receipt), expected);
+      handler = fixed(); // lose ACK, reconstruct the handler over the same store
+      assert.deepEqual(await complete('GET', receipt), expected);
+      assert.deepEqual(await complete('PUT', receipt), expected);
+      assert.equal((await complete('PUT', receipt, body, randomUUID())).status,409);
+      const after = await state();
+      assert.equal(after.length, 1, 'no successor');
+      assert.equal(after[0].id, runId);
+      assert.equal(after[0].operation_id, assignmentId);
+      assert.equal(after[0].revision, before[0].revision + 1);
+      assert.equal(after[0].document.status, 'completed');
+      assert.deepEqual(after[0].document.crmCompletionReceipt, {operationId,crmOperationId,resultDigest});
+      assert.deepEqual(await jobs(), [{run_id:runId,state:'completed',attempts:1}]);
+      if (receiver) {
+        await receiver.revoke();
+        t.diagnostic('Pinned CRM ingress, dual Workflow readbacks, committed CRM issuer, Workflow receipt and revocation verified');
+      }
     }
-  }, { validForMs: 150_000, policyDigest });
+  }, { validForMs: 150_000, policyDigest, crmKeys });
 });
