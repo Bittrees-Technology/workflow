@@ -87,3 +87,29 @@ present. The preparation migrations are not invoked by this release.
 This slice is one note only; note approval queues one job and does not create
 another run. Deliberate successor and workflow fan-out are separate rollout
 gates and are not activated by this change.
+
+### Disposable receiver regression
+
+The default Node suite uses a synthetic CRM peer. To exercise the actual private
+ingress factories, use Node 24 and the existing dependencies in both reviewed
+checkouts. From the Workflow root, point CRM at the trusted checkout of
+`8c71f18bdaf4e76926e7639ed501ebe6e3deb868`. Run only the isolated test process.
+
+```sh
+testfile="$PWD/tests/private-note-approval.test.mjs"
+(cd "$CRM" && env -i PATH="$PATH" TSX_DISABLE_CACHE=1 WORKFLOW_TEST_CRM_RECEIVER=1 node --test "$testfile")
+```
+
+This explicitly loads local CRM test dependencies and source. No checkout is
+fetched by CI. The fixture injects in-process transport and private peer identity,
+reuses the synthetic signers, and redirects the CRM pool to separate in-memory
+PGlite. The registered CRM routes remain absent. The paused and committed
+issuers each make two real Workflow readbacks. The pickup verifier checks
+a fresh, separate read after issuance against the original finite window.
+
+The claim and completion requests use the Workflow handlers. The CRM result
+issuer commits and rereads a synthetic result under a fixture authorization
+port constrained by selected-task consent and the returned lease. This test
+does not exercise the native worker, signed result-lease exchange, CRM note
+append or a production transport. Restart here means a fresh request handler
+over the same database. No successor graph is installed.
