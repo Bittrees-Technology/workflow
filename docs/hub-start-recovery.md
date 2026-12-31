@@ -35,6 +35,27 @@ the actor, workflow, revision, adapter, operation and connection in sessionStora
 The key is specific to the actor and workflow. No device ID, user name, CRM
 payload, token or response is saved. Storage failure prevents submission.
 
+The tab also saves a temporary `prepared` marker. Before the request
+leaves the tab, the client removes that marker and reads the reference back.
+Older or possibly transmitted references are restricted to status checks
+after reload. Browser storage cannot establish permission or prove absence.
+
+**Review previous start** is available for a restored prepared reference.
+Local AI requires the original connection to be selected again. An explicit
+review uses the status GET with the exact workflow and any selected connection.
+Only a positive `reviewOnly` response for an authorized, active scope with
+no recorded operation allows a confirmation prompt. The prompt warns that a
+request may still be in flight. A 404, denial or inconsistent response never
+permits a retry. The server checks again after confirmation. A matching run
+found on either read resolves the operation without submitting it again.
+
+If both reads allow review, the client consumes the marker, submits the
+original operation and binding once, and checks the acknowledged run ID
+against a fresh status read. The existing unique actor and operation pair
+prevents two tabs from creating two runs. A conflict or uncertain result
+requires another status check. Confirmation is a UI safeguard. Every
+submission still requires the server's ordinary authorization.
+
 After reload, Check previous start uses GET /api/runs/start-status with the
 operation and digest in headers. There is no automatic POST or catalogue scan.
 The server uses the authenticated actor and operation, current Roles checks

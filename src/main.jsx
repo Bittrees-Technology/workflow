@@ -147,7 +147,7 @@ function siteStatus(site,sources){
  return site==='roles'?'Policy connected':'Reviewed handoff';
 }
 function startLabel(intent,fallback){
- return intent?.recovery?'Check previous start':intent?.acknowledged?'Start another run':intent?'Retry start':fallback;
+ return intent?.prepared?'Review previous start':intent?.recovery?'Check previous start':intent?.acknowledged?'Start another run':intent?'Retry start':fallback;
 }
 function WorkflowControls({workflow:w,busy,deviceWorkerEnabled,start,intent,change,remove}){
  const source=w.control==='source', paused=w.status==='paused';
@@ -232,9 +232,14 @@ useSharedSignIn(me?.identity || null, loaded&&!authorityError);
    setModal(null);setStartTarget(null);
    void run(async()=>{
     const result=await hubStarts.current.recover(entry,headers=>api('runs/start-status',undefined,headers),
-     ()=>request===workspaceRequest.current);
+     ()=>request===workspaceRequest.current,{
+      workflow:w,connectionId:deviceConnection,post:body=>api('runs/start',body),
+      confirm:({workflowId,operationId,identity,device,revision})=>window.confirm(
+       'No matching run was visible. A request may still be in flight. Retry only this original operation?\n'+
+       [identity,workflowId,'Revision '+revision,device,operationId].filter(Boolean).join('\n'))
+     });
     if(!result||!current())return;
-    setSelected(null);setSection('runs');setNotice('Previous start confirmed. No new run was requested.');
+    setSelected(null);setSection('runs');setNotice('Original operation confirmed.');
    },target,current);
    return;
   }
